@@ -1,0 +1,21 @@
+# API and wire compatibility
+
+All endpoints use GET under `/api`. `live` checks process liveness. `ready` returns the ready scenario count or 503. `scenarios` lists up to 32 records using an opaque `after` cursor and returns `items`, `next`, `pending` and `eligible`. Filter with `market=crypto-spot`, `style`, `volatility`, `regime` or `origin`. Exhaust matching pages before deciding there are no unseen episodes. The user's initial display interval is independent of the style's suggested interval.
+
+Under `scenarios/{id}/`, `manifest` supplies anchor, price, boundaries, origin and rule identifier. `source` supplies end-of-attempt instrument and venue. `history?interval=1h&cursor=…&before=…&limit=256` returns ascending chart bars ending at the supplied time. Page backwards using the first open time as the next exclusive boundary. `minutes?cursor=…&limit=1024` returns contiguous execution minutes from the cursor. The next minute cursor is exclusive. Request limits are 1–2048. UTC seconds are aligned to the minute. Weekly buckets begin on Monday. Partial intervals use only elapsed data. Error JSON contains a code and English message. Invalid ranges return 400, unavailable scenarios return 404, and a gap or confirmed archive end returns 409. ETags identify the actual encoded response.
+
+[The canonical proto3 file](../proto/candles.proto) defines candle field numbers and units. Int64 fixed-scale fields decode to BigInt in TypeScript. The UI converts prices only at the application boundary. For the shared test vector the first decoded row has open UTC 1711929600, OHLC E8 values 10000000000 / 10200000000 / 9900000000 / 10100000000 and volume E8 9007199254740993. Next cursor is 1711929660.
+
+## Regeneration
+
+Install Buf 1.55.1 or use the binary installed by `npm ci` in the sibling checkout. From this repository with Go 1.25.5:
+
+```sh
+go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.10
+PATH="$(go env GOPATH)/bin:$PATH" ../orunara-web/node_modules/.bin/buf generate proto --template proto/buf.gen.yaml
+cd ../orunara-web
+npm run generate
+npm run check:contract
+```
+
+Both repositories commit generated bindings. A normal build uses only its own checkout. Reserve removed numbers and names, preserve units and meanings, and introduce a new field for changed semantics. [Protobuf compatibility guidance](https://protobuf.dev/programming-guides/proto3/) · [Measured transport comparison](verification.md)

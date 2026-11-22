@@ -1,0 +1,15 @@
+services:
+  api:
+    ports: !reset []
+  caddy:
+    image: caddy:2.10.2-alpine
+    environment: {SITE_HOST: "${SITE_HOST:?Set the public hostname}"}
+    ports: ["80:80","443:443"]
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WEB_DIST:?Set the static build path}:/srv:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [edge]
+    logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}
+volumes: {caddy_data: {}, caddy_config: {}}

@@ -1,0 +1,283 @@
+package platform
+
+import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+
+	"orunara.local/server/config"
+	"orunara.local/server/internal/wire"
+)
+
+func openTest(t *testing.T) *Platform {
+	t.Helper()
+	t.Setenv("S3_ENDPOINT", "")
+	p, e := Open(t.TempDir())
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Cleanup(func() { p.DB.Close() })
+	return p
+}
+func TestUTCAndCoverage(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	if e := p.Fixture(ctx); e != nil {
+		t.Fatal(e)
+	}
+	s, e := scanScenario(p.DB.QueryRow(selection + " ORDER BY anchor LIMIT 1"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	cursor := s.Anchor + 37*60
+	for _, iv := range []int64{3600, 86400, 604800} {
+		bars, e := p.history(ctx, s, iv, cursor, cursor, 4)
+		if e != nil {
+			t.Fatal(e)
+		}
+		start := bucket(cursor-1, iv)
+		var expected []Bar
+		if e = p.rangeBars(ctx, s.Instrument, 60, start, cursor, func(b Bar) { merge(&expected, b, iv) }); e != nil {
+			t.Fatal(e)
+		}
+		if got := bars[len(bars)-1]; got != expected[0] {
+			t.Fatalf("partial %d differs: %v %v", iv, got, expected[0])
+		}
+	}
+	var cnt int
+	p.DB.QueryRow("SELECT count(*) FROM scenarios").Scan(&cnt)
+	if e = p.Fixture(ctx); e != nil {
+		t.Fatal(e)
+	}
+	var n int
+	p.DB.QueryRow("SELECT count(*) FROM scenarios").Scan(&n)
+	if cnt != n {
+		t.Fatal("idempotence")
+	}
+	h := p.Handler()
+	req := httptest.NewRequest("GET", "/api/scenarios/"+s.ID+"/minutes?limit=1", nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var page wire.CandlePage
+	if e = proto.Unmarshal(w.Body.Bytes(), &page); e != nil || len(page.Bars) != 1 {
+		t.Fatal(e)
+	}
+	req.Header.Set("If-None-Match", w.Header().Get("ETag"))
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != 304 {
+		t.Fatal("cache validator")
+	}
+	for _, test := range []struct {
+		method, path string
+		code         int
+	}{{"POST", "/api/scenarios", 405}, {"GET", "/api/scenarios/" + s.ID + "/minutes?limit=2049", 400}, {"GET", "/api/scenarios/" + s.ID + "/history?interval=8h", 400}, {"GET", "/api/scenarios/bad/manifest", 404}} {
+		w = httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest(test.method, test.path, nil))
+		if w.Code != test.code {
+			t.Fatal(w.Code, test)
+		}
+	}
+	if e = p.rangeBars(ctx, s.Instrument, 60, s.Anchor-400*86400, s.Anchor, func(Bar) {}); e == nil {
+		t.Fatal("gap accepted")
+	}
+	month := time.Unix(s.Anchor, 0).UTC().Format("2006-01")
+	ss, _ := p.segments(s.Instrument, 60, s.Anchor, s.Anchor+60)
+	rows, _ := p.object(ctx, ss[0].key, ss[0].hash)
+	rows = append([]Bar(nil), rows...)
+	rows[0].V++
+	if e = p.install(ctx, s.Instrument, month, "correction", 60, rows); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = scanScenario(p.DB.QueryRow(selection+" AND s.id=?", s.ID)); e == nil {
+		t.Fatal("corrected catalog remained ready")
+	}
+}
+func makeZip(s string) []byte {
+	var b bytes.Buffer
+	w := zip.NewWriter(&b)
+	f, _ := w.Create("bars.csv")
+	f.Write([]byte(s))
+	w.Close()
+	return b.Bytes()
+}
+func TestArchiveValidation(t *testing.T) {
+	for _, unit := range []int64{1000, 1000000} {
+		row := func(ts int64) string { return fmt.Sprintf("%d,100,102,99,101,2,0,201,3,0,0,0\n", ts*unit) }
+		b := makeZip(row(1711929600) + row(1711929660))
+		r, e := parseArchive(b, digest(b), 60)
+		if e != nil || r[0].T != 1711929600 || r[1].C != 101*scale {
+			t.Fatal(e, r)
+		}
+		for _, bad := range [][]byte{makeZip(row(1711929600) + row(1711929600)), makeZip(row(1711929600) + row(1711929720)), makeZip(strings.Replace(row(1711929600), ",99,", ",103,", 1)), b[:12]} {
+			if _, e = parseArchive(bad, digest(bad), 60); e == nil {
+				t.Fatal("bad archive accepted")
+			}
+		}
+		if _, e = parseArchive(b, "wrong", 60); e == nil {
+			t.Fatal("checksum ignored")
+		}
+	}
+}
+func TestRetryAndJobLock(t *testing.T) {
+	var calls atomic.Int32
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			w.WriteHeader(503)
+		} else {
+			w.Write([]byte("ok"))
+		}
+	}))
+	defer s.Close()
+	v := Binance()
+	if b, e := v.get(context.Background(), s.URL, 64); e != nil || string(b) != "ok" || calls.Load() != 2 {
+		t.Fatal(e)
+	}
+	p := openTest(t)
+	f, _ := os.Create(filepath.Join(p.Root, "job.lock"))
+	defer f.Close()
+	syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+	if _, e := p.Run(context.Background(), "fixture", false); e == nil {
+		t.Fatal("overlapping job")
+	}
+}
+func TestEpisodeAndThresholds(t *testing.T) {
+	if !overlap(0, 100, 50, 150) || overlap(0, 100, 51, 151) || overlap(0, 100, 100, 200) {
+		t.Fatal("representative overlap")
+	}
+	p := config.Load()
+	p.AtrBars = 2
+	p.LiquidityDays = 1
+	p.MinDailyQuote = 96
+	p.TrendFraction = .01
+	p.HighAtrFraction = .02
+	bars := make([]Bar, 96)
+	for i := range bars {
+		bars[i] = Bar{O: 100, C: 100, H: 102, L: 100, Quote: scale}
+	}
+	bars[95].C = 101
+	v, r, ok := labels(bars, p)
+	if v != "high" || r != "trend" || !ok {
+		t.Fatal(v, r, ok)
+	}
+	bars[0].Quote--
+	_, _, ok = labels(bars, p)
+	if ok {
+		t.Fatal("liquidity threshold")
+	}
+}
+func TestWireVector(t *testing.T) {
+	b, e := wirePage([]Bar{{T: 1711929600, O: 100 * scale, H: 102 * scale, L: 99 * scale, C: 101 * scale, V: 9007199254740993}}, 1711929660)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Log(base64.StdEncoding.EncodeToString(b))
+}
+func TestTransportMeasurement(t *testing.T) {
+	for _, n := range []int{2880, 156} {
+		var b []Bar
+		step := int64(60)
+		if n == 156 {
+			step = 604800
+		}
+		for ts := int64(1711929600); ts < 1711929600+int64(n)*step; ts += 60 {
+			merge(&b, fixtureMinute(ts), step)
+		}
+		pb, _ := wirePage(b, b[len(b)-1].T+step)
+		var msg wire.CandlePage
+		proto.Unmarshal(pb, &msg)
+		js, _ := json.Marshal(&msg)
+		for _, item := range []struct {
+			name   string
+			b      []byte
+			decode func()
+		}{{"protobuf", pb, func() { var out wire.CandlePage; proto.Unmarshal(pb, &out) }}, {"json", js, func() { var out wire.CandlePage; json.Unmarshal(js, &out) }}} {
+			var compressed bytes.Buffer
+			z, _ := gzip.NewWriterLevel(&compressed, 6)
+			z.Write(item.b)
+			z.Close()
+			start := time.Now()
+			for i := 0; i < 50; i++ {
+				item.decode()
+			}
+			t.Logf("%d rows %s raw=%d gzip6=%d decode_us=%d", n, item.name, len(item.b), compressed.Len(), time.Since(start).Microseconds()/50)
+		}
+	}
+}
+
+func TestDailyListingsAndConsolidation(t *testing.T) {
+	var daily bool
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		prefix := r.URL.Query().Get("prefix")
+		period := "2024-01"
+		if strings.Contains(prefix, "/daily/") {
+			daily = true
+			period = "2024-02-01"
+			if !strings.Contains(r.URL.Query().Get("start-after"), "2024-01-31") {
+				t.Error("missing daily checkpoint")
+			}
+		}
+		fmt.Fprintf(w, "<ListBucketResult><Contents><Key>%sBTCUSDT-15m-%s.zip</Key><Size>123</Size></Contents></ListBucketResult>", prefix, period)
+	}))
+	defer s.Close()
+	v := Binance()
+	v.Listing = s.URL
+	ls, err := v.Discover(context.Background(), "BTCUSDT")
+	if err != nil || !daily || len(ls) != 2 {
+		t.Fatal(ls, err)
+	}
+	if !strings.Contains(v.url("BTCUSDT", "15m", ls[1].Month), "/daily/") {
+		t.Fatal("wrong daily source")
+	}
+	p := openTest(t)
+	id := "synthetic/TEST"
+	p.DB.Exec("INSERT INTO instruments(id,provider,symbol,origin) VALUES(?,'synthetic','TEST','synthetic')", id)
+	ctx := context.Background()
+	rows := []Bar{fixtureMinute(1711929600)}
+	if err = p.install(ctx, id, "2024-04-01", "daily", 60, rows); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.install(ctx, id, "2024-04", "monthly", 60, rows); err != nil {
+		t.Fatal(err)
+	}
+	segs, err := p.segments(id, 60, 1711929600, 1711929660)
+	if err != nil || len(segs) != 1 {
+		t.Fatal("overlap after consolidation", err, segs)
+	}
+	if err = os.WriteFile(filepath.Join(p.Root, "objects", segs[0].key), []byte("incomplete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var report Report
+	if err = p.Verify(ctx, false, &report); err != nil || report.Failures != 1 {
+		t.Fatal(report, err)
+	}
+	segs, _ = p.segments(id, 60, 1711929600, 1711929660)
+	if len(segs) != 0 {
+		t.Fatal("invalid segment still verified")
+	}
+}
+func TestStableRankedPool(t *testing.T) {
+	list := []candidate{{0, 100, "b", "low", "range", true}, {43200, 100, "a", "low", "range", false}, {86400, 100, "z", "high", "trend", false}}
+	pool := rankedPool(list, 2)
+	if pool[0].rank != "b" || pool[1].rank != "z" {
+		t.Fatal(pool)
+	}
+}

@@ -1,0 +1,51 @@
+{
+  "symbols": [
+    "BTCUSDT",
+    "ETHUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "LINKUSDT",
+    "LTCUSDT",
+    "BCHUSDT",
+    "TRXUSDT",
+    "XLMUSDT",
+    "SOLUSDT",
+    "AVAXUSDT",
+    "NEARUSDT",
+    "UNIUSDT",
+    "AAVEUSDT",
+    "SUIUSDT",
+    "TAOUSDT",
+    "HBARUSDT",
+    "QNTUSDT",
+    "ZECUSDT"
+  ],
+  "seed": "orunara-grid-1",
+  "revision": 1,
+  "liquidityDays": 30,
+  "minDailyQuote": 100000,
+  "atrBars": 96,
+  "highAtrFraction": 0.006,
+  "trendFraction": 0.025,
+  "perStylePerMonth": 2,
+  "minimumCoverageMonths": 12,
+  "fineLookbackDays": 7,
+  "styles": {
+    "scalp": {
+      "contextDays": 7,
+      "executionHours": 12,
+      "initialInterval": "5m"
+    },
+    "intraday": {
+      "contextDays": 28,
+      "executionHours": 48,
+      "initialInterval": "15m"
+    },
+    "swing": {
+      "contextDays": 180,
+      "executionHours": 720,
+      "initialInterval": "4h"
+    }
+  }
+}

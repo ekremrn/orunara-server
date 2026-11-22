@@ -1,0 +1,51 @@
+name: orunara
+x-log: &log
+  driver: json-file
+  options: {max-size: "5m", max-file: "3"}
+x-app: &app
+  image: orunara-local:1
+  build: .
+  volumes: [catalog:/state]
+  logging: *log
+  depends_on: [garage]
+  restart: unless-stopped
+services:
+  garage:
+    image: dxflrs/garage:v2.5.0
+    command: [/garage, server, --single-node]
+    restart: unless-stopped
+    volumes:
+      - ./ops/garage.toml:/etc/garage.toml:ro
+      - garage_meta:/var/lib/garage/meta
+      - garage_data:/var/lib/garage/data
+    secrets: [rpc]
+    networks: [data]
+    logging: *log
+  api:
+    <<: *app
+    command: [serve]
+    environment:
+      S3_ENDPOINT: garage:3900
+      S3_CREDENTIALS: /run/secrets/reader
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
+    secrets: [reader]
+    networks: [edge, data]
+    ports: ["127.0.0.1:${ORUNARA_API_PORT:-8080}:8080"]
+  scheduler:
+    <<: *app
+    command: [scheduler]
+    environment: {S3_ENDPOINT: "garage:3900", S3_CREDENTIALS: /run/secrets/writer}
+    secrets: [writer]
+    networks: [data,egress]
+networks:
+  data: {internal: true}
+  edge: {}
+  egress: {}
+volumes:
+  garage_meta: {}
+  garage_data: {}
+  catalog: {}
+secrets:
+  reader: {file: .secrets/reader}
+  writer: {file: .secrets/writer}
+  rpc: {file: .secrets/rpc}

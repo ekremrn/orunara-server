@@ -1,0 +1,12 @@
+services:
+  snapshot:
+    image: orunara-local:1
+    user: "0:0"
+    network_mode: none
+    entrypoint: [/bin/sh, -ec]
+    volumes:
+      - catalog:/snapshot/catalog
+      - garage_data:/snapshot/data
+      - garage_meta:/snapshot/meta
+      - ./ops/garage.toml:/snapshot/garage.toml:ro
+      - ./.secrets:/snapshot/keys:ro

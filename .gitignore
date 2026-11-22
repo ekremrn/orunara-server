@@ -1,0 +1,7 @@
+/bin/
+/state/
+/.secrets/
+/.env
+/backups/
+*.zip
+/orunara

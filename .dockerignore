@@ -1,0 +1,7 @@
+.git
+.secrets
+.env
+state
+backups
+bin
+docs

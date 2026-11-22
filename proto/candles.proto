@@ -1,0 +1,16 @@
+syntax = "proto3";
+package orunara.v1;
+option go_package = "orunara.local/server/internal/wire";
+message Candle {
+  int64 open_utc_seconds = 1;
+  int64 open_e8 = 2;
+  int64 high_e8 = 3;
+  int64 low_e8 = 4;
+  int64 close_e8 = 5;
+  int64 volume_e8 = 6;
+}
+message CandlePage {
+  repeated Candle bars = 1;
+  int64 next_cursor = 2;
+  string fingerprint = 3;
+}
