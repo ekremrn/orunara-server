@@ -70,6 +70,12 @@ func TestUTCAndCoverage(t *testing.T) {
 		t.Fatal("idempotence")
 	}
 	h := p.Handler()
+	reveal := httptest.NewRecorder()
+	h.ServeHTTP(reveal, httptest.NewRequest("GET", "/api/scenarios/"+s.ID+"/source", nil))
+	var source map[string]any
+	if err := json.Unmarshal(reveal.Body.Bytes(), &source); err != nil || len(source) != 3 || source["symbol"] == nil || source["origin"] == nil || source["anchor"] == nil {
+		t.Fatalf("unexpected public source response: %s", reveal.Body)
+	}
 	req := httptest.NewRequest("GET", "/api/scenarios/"+s.ID+"/minutes?limit=1", nil)
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)

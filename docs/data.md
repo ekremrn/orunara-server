@@ -15,3 +15,5 @@ Require contiguous 7/28/180-day context by style, a fine minute lookback of seve
 ## Rights and origin
 
 The deterministic synthetic fixture is project-generated. Real historical data remains in private local storage. The Binance Vision Dataset Terms (version 1.0, updated August 26, 2026) specify CC BY-NC-SA 4.0 for the covered datasets unless designated otherwise, with additional conditions. This application uses them for personal noncommercial historical practice. Keep real data, screenshots and real replay exports private. Apache-2.0 covers original software. Attribution appears in the workspace and source details. [Archive format and corrections](https://github.com/binance/binance-public-data) · [Dataset terms](https://github.com/binance/binance-public-data/blob/master/TERMS_AND_CONDITIONS.md) · [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+
+Private legacy Vision archive data is attributed to Binance Vision (https://data.binance.vision/), CC BY-NC-SA 4.0 (https://creativecommons.org/licenses/by-nc-sa/4.0/). The public installation serves the Spot REST catalog.

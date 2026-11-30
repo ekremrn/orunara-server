@@ -31,7 +31,12 @@ func problem(w http.ResponseWriter, status int, code string, e error) {
 	if rw, ok := w.(*statusWriter); ok {
 		rw.code = code
 	}
-	jsonOut(w, status, map[string]string{"code": code, "message": e.Error()})
+	message := e.Error()
+	if code == "catalog" || code == "encoding" {
+		slog.Error("API request failed", "code", code, "error", e)
+		message = "The data service is temporarily unavailable."
+	}
+	jsonOut(w, status, map[string]string{"code": code, "message": message})
 }
 func wirePage(rows []Bar, next int64) ([]byte, error) {
 	page := &wire.CandlePage{NextCursor: next}
@@ -211,7 +216,7 @@ func (p *Platform) Handler() http.Handler {
 			return
 		case "source":
 			parts := strings.Split(s.Instrument, "/")
-			jsonOut(w, 200, map[string]any{"venue": parts[0], "symbol": parts[1], "anchor": s.Anchor, "origin": s.Origin})
+			jsonOut(w, 200, map[string]any{"symbol": parts[1], "anchor": s.Anchor, "origin": s.Origin})
 			return
 		case "history", "minutes":
 		default:

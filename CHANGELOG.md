@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Remove trading venue from the public scenario contract and keep internal catalog errors in server logs.
+
 - Limit API request frequency in the Worker and concurrent chart reads on the server.
 
 - Import completed months directly from Binance Spot REST, retaining source identity and verified partitions. Remove synthetic scenarios with `fixture remove`.
