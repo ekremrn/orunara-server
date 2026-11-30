@@ -6,3 +6,4 @@
 *.zip
 /orunara
 /cloudflare/.wrangler/
+/.wrangler/
