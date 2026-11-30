@@ -23,3 +23,9 @@ npm run check:contract
 ```
 
 Both repositories commit generated bindings. A normal build uses only its own checkout. Reserve removed numbers and names, preserve units and meanings, and introduce a new field for changed semantics. [Protobuf compatibility guidance](https://protobuf.dev/programming-guides/proto3/) · [Measured transport comparison](verification.md)
+
+The production Worker counts requests per client IP and Cloudflare location.
+Scenario selection allows 20 POSTs per minute and other API requests share
+120 per minute. Static files bypass both counters. A 429 suggests waiting
+60 seconds. The Go API admits four concurrent history or minute reads per
+process. A full pool returns 503 with a two-second Retry-After header.

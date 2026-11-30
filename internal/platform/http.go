@@ -110,6 +110,7 @@ func (p *Platform) selectScenario(w http.ResponseWriter, r *http.Request) {
 }
 
 func (p *Platform) Handler() http.Handler {
+	chartSlots := make(chan struct{}, 4)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /api/scenarios/select", p.selectScenario)
 	mux.HandleFunc("OPTIONS /api/scenarios/select", func(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +179,18 @@ func (p *Platform) Handler() http.Handler {
 		jsonOut(w, 200, map[string]any{"items": list, "sample": sample, "next": next, "pending": pending, "eligible": eligible})
 	})
 	mux.HandleFunc("GET /api/scenarios/{id}/{part}", func(w http.ResponseWriter, r *http.Request) {
+		part := r.PathValue("part")
+		if part == "history" || part == "minutes" {
+			select {
+			case chartSlots <- struct{}{}:
+				defer func() { <-chartSlots }()
+			default:
+				w.Header().Set("Retry-After", "2")
+				w.Header().Set("Cache-Control", "no-store")
+				problem(w, 503, "chart_busy", errors.New("Chart service is busy."))
+				return
+			}
+		}
 		query := selection
 		if r.PathValue("part") == "source" {
 			query = strings.Replace(query, "s.state='ready'", "s.episode IS NOT NULL", 1)
@@ -273,6 +286,7 @@ func (p *Platform) Handler() http.Handler {
 			for _, ok := range strings.Split(Env("ALLOWED_ORIGINS", ""), ",") {
 				if origin == ok {
 					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Expose-Headers", "Retry-After")
 					w.Header().Add("Vary", "Origin")
 				}
 			}

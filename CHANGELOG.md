@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Limit API request frequency in the Worker and concurrent chart reads on the server.
+
 - Import completed months directly from Binance Spot REST, retaining source identity and verified partitions. Remove synthetic scenarios with `fixture remove`.
 - Added a dedicated workers.dev deployment with private Caddy and an Orunara tunnel.
 

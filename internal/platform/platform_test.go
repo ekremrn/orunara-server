@@ -306,3 +306,40 @@ func TestSpotCandleAndFixtureRemoval(t *testing.T) {
 		t.Fatalf("remaining instruments %d real %d: %v", left, real, err)
 	}
 }
+
+func TestChartConcurrencyLimit(t *testing.T) {
+	p := openTest(t)
+	conn, err := p.DB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	handler := p.Handler()
+	read := func() *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, httptest.NewRequest("GET", "/api/scenarios/example/history", nil))
+		return w
+	}
+	done := make(chan int, 4)
+	waits := p.DB.Stats().WaitCount
+	for i := 0; i < 4; i++ {
+		go func() { done <- read().Code }()
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for p.DB.Stats().WaitCount < waits+4 {
+		if time.Now().After(deadline) {
+			t.Fatal("four chart reads did not start")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if w := read(); w.Code != 503 || w.Header().Get("Retry-After") != "2" {
+		t.Fatalf("expected busy response, got %v", w)
+	}
+	conn.Close()
+	for i := 0; i < 4; i++ {
+		<-done
+	}
+	if w := read(); w.Code != 404 {
+		t.Fatalf("chart slot was not released: %d", w.Code)
+	}
+}
