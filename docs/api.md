@@ -1,6 +1,10 @@
 # API and wire compatibility
 
-All endpoints use GET under `/api`. `live` checks process liveness. `ready` returns the ready scenario count or 503. `scenarios` lists up to 32 records using an opaque `after` cursor and returns `items`, `next`, `pending` and `eligible`. Filter with `market=crypto-spot`, `style`, `volatility`, `regime` or `origin`. Exhaust matching pages before deciding there are no unseen episodes. The user's initial display interval is independent of the style's suggested interval.
+Requesting `sample=1` returns up to 32 randomly selected matching scenarios and sets `sample` to true. Ordinary cursor pagination remains available.
+
+Catalog listing and candle endpoints use GET under `/api`. `live` checks process liveness. `ready` returns the ready scenario count or 503. `scenarios` lists up to 32 records using an opaque `after` cursor and returns `items`, `next`, `pending` and `eligible`. Filter with `market=crypto-spot`, `style`, `volatility`, `regime` or `origin`. The user's initial display interval is independent of the style's suggested interval.
+
+POST `/api/scenarios/select` accepts the same market filters and a JSON array of seen episode IDs. SQLite returns one random matching unseen scenario, or a 404 with the reason. The service does not store the submitted IDs.
 
 Under `scenarios/{id}/`, `manifest` supplies anchor, price, boundaries, origin and rule identifier. `source` supplies end-of-attempt instrument and venue. `history?interval=1h&cursor=…&before=…&limit=256` returns ascending chart bars ending at the supplied time. Page backwards using the first open time as the next exclusive boundary. `minutes?cursor=…&limit=1024` returns contiguous execution minutes from the cursor. The next minute cursor is exclusive. Request limits are 1–2048. UTC seconds are aligned to the minute. Weekly buckets begin on Monday. Partial intervals use only elapsed data. Error JSON contains a code and English message. Invalid ranges return 400, unavailable scenarios return 404, and a gap or confirmed archive end returns 409. ETags identify the actual encoded response.
 

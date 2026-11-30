@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Select one random matching scenario in SQLite using the browser’s seen episode IDs.
+
+- Requesting `sample=1` returns up to 32 randomly selected matching scenarios and sets `sample` to true. Ordinary cursor pagination remains available.
+
 - Added a Linux Go CLI, read-only chart API, SQLite WAL catalog and private Garage storage for ZSTD-compressed typed Parquet candles.
 - Added checksum-verified Binance Vision discovery, bounded bootstrap, incremental synchronization, candidate preparation, validation, repair, durable job reporting and a deterministic offline fixture.
 - Added versioned Protobuf candle pages, UTC interval aggregation, content validators, local and optional HTTPS Compose configurations, scoped first-run credentials, snapshot backup and clean-volume restore.

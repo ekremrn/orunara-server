@@ -2,9 +2,11 @@ package platform
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -50,8 +52,71 @@ func num(r *http.Request, key string, def int64) (int64, error) {
 	}
 	return strconv.ParseInt(v, 10, 64)
 }
+func filteredScenarios(r *http.Request) (string, []any) {
+	q := selection
+	var args []any
+	for _, k := range []string{"style", "volatility", "regime", "origin"} {
+		if v := r.URL.Query().Get(k); v != "" {
+			q += " AND " + k + "=?"
+			args = append(args, v)
+		}
+	}
+	if v := r.URL.Query().Get("market"); v != "" && v != "crypto-spot" {
+		q += " AND 0"
+	}
+	return q, args
+}
+
+func (p *Platform) selectScenario(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	var seen []string
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20))
+	if err := dec.Decode(&seen); err != nil || seen == nil || dec.Decode(new(any)) != io.EOF {
+		problem(w, 400, "invalid_seen", errors.New("Expected an array of seen episode IDs"))
+		return
+	}
+	encoded, err := json.Marshal(seen)
+	if err != nil {
+		problem(w, 500, "catalog", err)
+		return
+	}
+	q, args := filteredScenarios(r)
+	sc, err := scanScenario(p.DB.QueryRowContext(r.Context(), q+" AND s.episode NOT IN (SELECT value FROM json_each(?)) ORDER BY random() LIMIT 1", append(args, string(encoded))...))
+	if err == nil {
+		jsonOut(w, 200, sc)
+		return
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		problem(w, 500, "catalog", err)
+		return
+	}
+	var ready, pending, eligible bool
+	counts := "SELECT EXISTS(" + q + "), EXISTS(" + strings.Replace(q, "s.state='ready'", "s.state='pending'", 1) + "), EXISTS(SELECT 1 FROM instruments WHERE eligible=1)"
+	err = p.DB.QueryRowContext(r.Context(), counts, append(args, args...)...).Scan(&ready, &pending, &eligible)
+	if err != nil {
+		problem(w, 500, "catalog", err)
+		return
+	}
+	switch {
+	case ready:
+		problem(w, 404, "exhausted", errors.New("You've completed all currently available scenarios"))
+	case pending:
+		problem(w, 404, "preparing", errors.New("Scenario data is being prepared."))
+	case !eligible:
+		problem(w, 404, "coverage", errors.New("Insufficient verified market coverage."))
+	default:
+		problem(w, 404, "no_match", errors.New("No scenarios match these filters."))
+	}
+}
+
 func (p *Platform) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/scenarios/select", p.selectScenario)
+	mux.HandleFunc("OPTIONS /api/scenarios/select", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Methods", "POST")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.WriteHeader(http.StatusNoContent)
+	})
 	mux.HandleFunc("GET /api/live", func(w http.ResponseWriter, r *http.Request) { jsonOut(w, 200, map[string]bool{"live": true}) })
 	mux.HandleFunc("GET /api/ready", func(w http.ResponseWriter, r *http.Request) {
 		var n int
@@ -78,18 +143,15 @@ func (p *Platform) Handler() http.Handler {
 		jsonOut(w, 200, map[string]int{"ready": n})
 	})
 	mux.HandleFunc("GET /api/scenarios", func(w http.ResponseWriter, r *http.Request) {
-		q := selection + " AND s.id>?"
-		args := []any{r.URL.Query().Get("after")}
-		for _, k := range []string{"style", "volatility", "regime", "origin"} {
-			if v := r.URL.Query().Get(k); v != "" {
-				q += " AND " + k + "=?"
-				args = append(args, v)
-			}
+		q, args := filteredScenarios(r)
+		q += " AND s.id>?"
+		args = append(args, r.URL.Query().Get("after"))
+		sample := r.URL.Query().Get("sample") == "1"
+		order := " ORDER BY s.id LIMIT 33"
+		if sample {
+			order = " ORDER BY random() LIMIT 32"
 		}
-		if v := r.URL.Query().Get("market"); v != "" && v != "crypto-spot" {
-			q += " AND 0"
-		}
-		rows, e := p.DB.Query(q+" ORDER BY s.id LIMIT 33", args...)
+		rows, e := p.DB.QueryContext(r.Context(), q+order, args...)
 		if e != nil {
 			problem(w, 500, "catalog", e)
 			return
@@ -113,7 +175,7 @@ func (p *Platform) Handler() http.Handler {
 		var pending, eligible int
 		p.DB.QueryRow("SELECT count(*) FROM ("+strings.Replace(q, "s.state='ready'", "s.state='pending'", 1)+")", args...).Scan(&pending)
 		p.DB.QueryRow("SELECT count(*) FROM instruments WHERE eligible=1").Scan(&eligible)
-		jsonOut(w, 200, map[string]any{"items": list, "next": next, "pending": pending, "eligible": eligible})
+		jsonOut(w, 200, map[string]any{"items": list, "sample": sample, "next": next, "pending": pending, "eligible": eligible})
 	})
 	mux.HandleFunc("GET /api/scenarios/{id}/{part}", func(w http.ResponseWriter, r *http.Request) {
 		query := selection
