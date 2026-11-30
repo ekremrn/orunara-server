@@ -84,108 +84,122 @@ func labels(b []Bar, p config.Policy) (string, string, bool) {
 	return vol, regime, quote/float64(p.LiquidityDays) >= p.MinDailyQuote
 }
 func (p *Platform) Build(ctx context.Context, v Provider, sample bool, r *Report) error {
-	pol := config.Load()
-	for _, sym := range pol.Symbols {
-		id := "binance-vision/" + sym
+	for _, sym := range config.Load().Symbols {
 		if sample && sym != "BTCUSDT" {
 			continue
 		}
-		var eligible bool
-		if e := p.DB.QueryRow("SELECT eligible FROM instruments WHERE id=?", id).Scan(&eligible); e != nil || !eligible {
-			r.Excluded++
+		id := "binance-vision/" + sym
+		month := ""
+		if sample {
+			month = "2025-01"
+		}
+		err := p.buildInstrument(ctx, id, month, sample, r, func(period string) error {
+			return p.hydrate(ctx, v, id, "1m", period, false, r)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return p.checkpoints()
+}
+func (p *Platform) buildInstrument(ctx context.Context, id, onlyMonth string, sample bool, r *Report, minute func(string) error) error {
+	pol := config.Load()
+	var eligible bool
+	if e := p.DB.QueryRow("SELECT eligible FROM instruments WHERE id=?", id).Scan(&eligible); e != nil || !eligible {
+		r.Excluded++
+		return nil
+	}
+	ss, e := p.segments(id, 900, 0, 1<<50)
+	if e != nil {
+		return e
+	}
+	var contiguous, prev int64
+	for _, seg := range ss {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if prev != seg.start {
+			contiguous = seg.start
+		}
+		prev = seg.end
+		if seg.end-seg.start <= 86400 {
 			continue
 		}
-		ss, e := p.segments(id, 900, 0, 1<<50)
-		if e != nil {
-			return e
+		month := time.Unix(seg.start, 0).UTC().Format("2006-01")
+		if onlyMonth != "" && month != onlyMonth {
+			continue
 		}
-		var contiguous, prev int64
-		for _, seg := range ss {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			if prev != seg.start {
-				contiguous = seg.start
-			}
-			prev = seg.end
-			if seg.end-seg.start <= 86400 {
+		for ix, style := range []string{"scalp", "intraday", "swing"} {
+			if sample && ix != 0 {
 				continue
 			}
-			month := time.Unix(seg.start, 0).UTC().Format("2006-01")
-			if sample && month != "2025-01" {
-				continue
-			}
-			for ix, style := range []string{"scalp", "intraday", "swing"} {
-				if sample && ix != 0 {
+			var list []candidate
+			for day := seg.start; day < seg.end; day += 86400 {
+				rank := stable(fmt.Sprintf("%s/%s/%s/%d", pol.Seed, id, style, day))
+				a := day + int64((int(rank[0])+int(rank[1]))%32*3+ix)*900
+				lookback := pol.Styles[style].ContextDays * 86400
+				if a-contiguous < max(lookback, int64(pol.LiquidityDays)*86400) {
 					continue
 				}
-				var list []candidate
-				for day := seg.start; day < seg.end; day += 86400 {
-					rank := stable(fmt.Sprintf("%s/%s/%s/%d", pol.Seed, id, style, day))
-					a := day + int64((int(rank[0])+int(rank[1]))%32*3+ix)*900
-					lookback := pol.Styles[style].ContextDays * 86400
-					if a-contiguous < max(lookback, int64(pol.LiquidityDays)*86400) {
-						continue
-					}
-					var past []Bar
-					e = p.rangeBars(ctx, id, 900, a-int64(pol.LiquidityDays)*86400-900, a, func(b Bar) { past = append(past, b) })
+				var past []Bar
+				e = p.rangeBars(ctx, id, 900, a-int64(pol.LiquidityDays)*86400-900, a, func(b Bar) { past = append(past, b) })
+				if e != nil {
+					r.Excluded++
+					continue
+				}
+				vol, reg, ok := labels(past, pol)
+				sid := stable(fmt.Sprintf("%s/spot/%d", id, a))
+				var existing bool
+				p.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM scenarios WHERE id=? AND episode IS NOT NULL)", sid).Scan(&existing)
+				if !ok {
+					r.Excluded++
+					_, e = p.DB.Exec("INSERT INTO scenarios(id,instrument,style,anchor,end,state,reason,revision,seed) VALUES(?,?,?,?,?,'rejected','below trailing liquidity threshold',?,?) ON CONFLICT(id) DO UPDATE SET state='rejected',reason=excluded.reason", sid, id, style, a, a+pol.Styles[style].ExecutionHours*3600, pol.Revision, pol.Seed)
 					if e != nil {
-						r.Excluded++
-						continue
+						return e
 					}
-					vol, reg, ok := labels(past, pol)
-					sid := stable(fmt.Sprintf("%s/spot/%d", id, a))
-					var existing bool
-					p.DB.QueryRow("SELECT EXISTS(SELECT 1 FROM scenarios WHERE id=? AND episode IS NOT NULL)", sid).Scan(&existing)
-					if !ok {
-						r.Excluded++
-						_, e = p.DB.Exec("INSERT INTO scenarios(id,instrument,style,anchor,end,state,reason,revision,seed) VALUES(?,?,?,?,?,'rejected','below trailing liquidity threshold',?,?) ON CONFLICT(id) DO UPDATE SET state='rejected',reason=excluded.reason", sid, id, style, a, a+pol.Styles[style].ExecutionHours*3600, pol.Revision, pol.Seed)
-						if e != nil {
-							return e
-						}
-						continue
-					}
-					_, e = p.DB.Exec(`INSERT INTO scenarios(id,instrument,style,anchor,end,initial_interval,volatility,regime,seed,revision,state,reason,anchor_price,history_start)
+					continue
+				}
+				_, e = p.DB.Exec(`INSERT INTO scenarios(id,instrument,style,anchor,end,initial_interval,volatility,regime,seed,revision,state,reason,anchor_price,history_start)
  VALUES(?,?,?,?,?,?,?,?,?,?,'candidate',?,?,?) ON CONFLICT(id) DO UPDATE SET state=CASE WHEN scenarios.state='rejected' THEN 'candidate' ELSE scenarios.state END,volatility=excluded.volatility,regime=excluded.regime`,
-						sid, id, style, a, a+pol.Styles[style].ExecutionHours*3600, pol.Styles[style].InitialInterval, vol, reg, pol.Seed, pol.Revision, "historical bucket rank "+rank, past[len(past)-1].C, contiguous)
-					if e != nil {
-						return e
-					}
-					list = append(list, candidate{a, past[len(past)-1].C, rank, vol, reg, existing})
+					sid, id, style, a, a+pol.Styles[style].ExecutionHours*3600, pol.Styles[style].InitialInterval, vol, reg, pol.Seed, pol.Revision, "historical bucket rank "+rank, past[len(past)-1].C, contiguous)
+				if e != nil {
+					return e
 				}
-				quota := pol.PerStylePerMonth
-				if sample {
-					quota = 1
+				list = append(list, candidate{a, past[len(past)-1].C, rank, vol, reg, existing})
+			}
+			quota := pol.PerStylePerMonth
+			if sample {
+				quota = 1
+			}
+			for _, c := range rankedPool(list, quota) {
+				anchor, vol, reg := c.anchor, c.vol, c.regime
+				sid := stable(fmt.Sprintf("%s/spot/%d", id, anchor))
+				_, e = p.DB.Exec(`INSERT OR IGNORE INTO scenarios(id,instrument,style,anchor,end,initial_interval,volatility,regime,seed,revision,state,reason,anchor_price,history_start) VALUES(?,?,?,?,?,?,?,?,?,?,'pending','selected by historical bucket rank',?,?) ON CONFLICT(id) DO UPDATE SET state=CASE WHEN scenarios.state='ready' THEN 'ready' ELSE 'pending' END,reason=excluded.reason`, sid, id, style, anchor, anchor+pol.Styles[style].ExecutionHours*3600, pol.Styles[style].InitialInterval, vol, reg, pol.Seed, pol.Revision, c.price, contiguous)
+				if e != nil {
+					return e
 				}
-				for _, c := range rankedPool(list, quota) {
-					anchor, vol, reg := c.anchor, c.vol, c.regime
-					sid := stable(fmt.Sprintf("%s/spot/%d", id, anchor))
-					_, e = p.DB.Exec(`INSERT OR IGNORE INTO scenarios(id,instrument,style,anchor,end,initial_interval,volatility,regime,seed,revision,state,reason,anchor_price,history_start) VALUES(?,?,?,?,?,?,?,?,?,?,'pending','selected by historical bucket rank',?,?) ON CONFLICT(id) DO UPDATE SET state=CASE WHEN scenarios.state='ready' THEN 'ready' ELSE 'pending' END,reason=excluded.reason`, sid, id, style, anchor, anchor+pol.Styles[style].ExecutionHours*3600, pol.Styles[style].InitialInterval, vol, reg, pol.Seed, pol.Revision, c.price, contiguous)
-					if e != nil {
-						return e
+				start := time.Unix(anchor-pol.FineLookbackDays*86400, 0).UTC()
+				dt := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
+				ok := true
+				for ; dt.Unix() < anchor+pol.Styles[style].ExecutionHours*3600; dt = dt.AddDate(0, 1, 0) {
+					if e = minute(dt.Format("2006-01")); e != nil {
+						r.failure(e)
+						ok = false
+						break
 					}
-					start := time.Unix(anchor-pol.FineLookbackDays*86400, 0).UTC()
-					dt := time.Date(start.Year(), start.Month(), 1, 0, 0, 0, 0, time.UTC)
-					ok := true
-					for ; dt.Unix() < anchor+pol.Styles[style].ExecutionHours*3600; dt = dt.AddDate(0, 1, 0) {
-						if e = p.hydrate(ctx, v, id, "1m", dt.Format("2006-01"), false, r); e != nil {
-							r.failure(e)
-							ok = false
-							break
-						}
-					}
-					if ok {
-						if e = p.publish(id, style, vol, reg, anchor, c.price, contiguous); e != nil {
-							r.failure(e)
-						} else {
-							r.Success++
-						}
+				}
+				if ok {
+					if e = p.publish(id, style, vol, reg, anchor, c.price, contiguous); e != nil {
+						r.failure(e)
+					} else {
+						r.Success++
 					}
 				}
 			}
 		}
 	}
-	return p.checkpoints()
+	return nil
+
 }
 func (p *Platform) Verify(ctx context.Context, scenarios bool, r *Report) error {
 	if scenarios {

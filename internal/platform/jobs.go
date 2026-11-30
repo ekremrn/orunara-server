@@ -46,6 +46,31 @@ func (p *Platform) Run(ctx context.Context, name string, sample bool) (Report, e
 	start := time.Now()
 	v := Binance()
 	switch name {
+	case "data spot":
+		e = p.spotImport(ctx, sample, &report)
+	case "fixture remove":
+		tx, err := p.DB.BeginTx(ctx, nil)
+		if err != nil {
+			return report, err
+		}
+		defer tx.Rollback()
+		for _, table := range []string{"scenarios", "episodes", "data_segments", "data_quality_issues"} {
+			_, e = tx.Exec("DELETE FROM " + table + " WHERE instrument IN (SELECT id FROM instruments WHERE origin='synthetic')")
+			if e != nil {
+				break
+			}
+		}
+		if e == nil {
+			_, e = tx.Exec("DELETE FROM sync_cursors WHERE source IN (SELECT id FROM instruments WHERE origin='synthetic')")
+		}
+		if e == nil {
+			_, e = tx.Exec("DELETE FROM instruments WHERE origin='synthetic'")
+		}
+		if e == nil {
+			e = tx.Commit()
+		} else {
+			tx.Rollback()
+		}
 	case "fixture":
 		e = p.Fixture(ctx)
 		if e == nil {

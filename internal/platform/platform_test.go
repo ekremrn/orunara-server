@@ -281,3 +281,28 @@ func TestStableRankedPool(t *testing.T) {
 		t.Fatal(pool)
 	}
 }
+
+func TestSpotCandleAndFixtureRemoval(t *testing.T) {
+	var row []json.RawMessage
+	if err := json.Unmarshal([]byte(`[60000,"2.0","3.0","1.0","2.5","1.25",119999,"3.125",7,"0","0","0"]`), &row); err != nil {
+		t.Fatal(err)
+	}
+	b, err := spotBar(row)
+	if err != nil || b.T != 60 || b.C != 250000000 || b.Quote != 312500000 || b.Trades != 7 {
+		t.Fatalf("unexpected kline %+v, %v", b, err)
+	}
+	p := openTest(t)
+	if err = p.Fixture(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.DB.Exec("INSERT INTO instruments(id,provider,symbol,origin) VALUES('binance-spot/BTCUSDT','binance-spot','BTCUSDT','real')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.Run(context.Background(), "fixture remove", false); err != nil {
+		t.Fatal(err)
+	}
+	var left, real int
+	if err = p.DB.QueryRow("SELECT count(*),count(CASE WHEN origin='real' THEN 1 END) FROM instruments").Scan(&left, &real); err != nil || left != 1 || real != 1 {
+		t.Fatalf("remaining instruments %d real %d: %v", left, real, err)
+	}
+}

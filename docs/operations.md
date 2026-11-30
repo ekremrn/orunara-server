@@ -66,12 +66,15 @@ it from this directory:
 ```sh
 COMPOSE_PROJECT_NAME=orunara-production ./ops/init.sh
 docker compose -p orunara-production -f docker-compose.yml -f compose.tunnel.yml up -d --build
-docker compose -p orunara-production exec -T scheduler orunara fixture
+docker compose -p orunara-production exec -T scheduler orunara data spot --sample
 ```
 
 The named Orunara tunnel reads its token from the rootless Docker owner's
 0600 file at `~/.config/orunara/tunnel-token`. Its VPC HTTP service resolves
 `caddy` using Docker DNS at 127.0.0.11 and connects to port 8080. Deploy
 the Worker with `wrangler deploy -c cloudflare/wrangler.jsonc`. The Worker,
-connector, volumes and networks belong to Orunara. The production site
-serves the synthetic fixture. Keep real archives on a private installation.
+connector, volumes and networks belong to Orunara. The production catalog uses Binance Spot REST klines. Run `orunara data spot`
+in the scheduler to import all complete months across the configured pairs.
+The sample seeds BTC first. Repeating the command reuses verified partitions.
+Use `orunara fixture remove` to remove synthetic catalog entries.
+The separate legacy Vision ZIP importer is for private archives.

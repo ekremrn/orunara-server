@@ -12,7 +12,7 @@ import (
 	"github.com/minio/minio-go/v7"
 )
 
-var ownedKey = regexp.MustCompile("^(synthetic|binance-vision)/[A-Z0-9]+/(60|900)/[0-9]{4}-[0-9]{2}(-[0-9]{2})?/[0-9a-f]{64}\\.parquet$")
+var ownedKey = regexp.MustCompile("^(synthetic|binance-vision|binance-spot)/[A-Z0-9]+/(60|900)/[0-9]{4}-[0-9]{2}(-[0-9]{2})?/[0-9a-f]{64}\\.parquet$")
 
 // Called under the writer job lock. The grace period allows in-flight HTTP reads to finish.
 func (p *Platform) reconcile(ctx context.Context, r *Report) error {
