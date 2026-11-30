@@ -1,0 +1,29 @@
+services:
+  api:
+    ports: !reset []
+  caddy:
+    image: caddy:2.10.2-alpine
+    restart: unless-stopped
+    environment:
+      SITE_HOST: ":8080"
+    volumes:
+      - ./ops/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${WEB_DIST:-../orunara-web/dist}:/srv:ro
+    networks: [edge]
+    logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    restart: unless-stopped
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    command: ["tunnel", "--no-autoupdate", "run", "--token-file", "/run/secrets/tunnel"]
+    volumes:
+      - type: bind
+        source: ${ORUNARA_TUNNEL_TOKEN_FILE:-${HOME}/.config/orunara/tunnel-token}
+        target: /run/secrets/tunnel
+        read_only: true
+        bind: {create_host_path: false}
+    networks: [edge]
+    logging: {driver: json-file, options: {max-size: "5m", max-file: "3"}}

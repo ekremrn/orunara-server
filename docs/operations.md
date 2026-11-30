@@ -56,3 +56,22 @@ COMPOSE_PROJECT_NAME=orunara-restored ./ops/restore.sh backups/orunara-YYYYMMDDT
 The script stops API, scheduler and Garage together, copies the complete closed SQLite directory (including WAL files if present), and captures Garage data, metadata, configuration and keys. The original services restart on exit. Keep the owner-only archive and checksum on encrypted offline storage under the owner's control. The archive contains private credentials and any real market data. Restore only your own trusted snapshots. Use a fresh checkout for a different key set. Restore refuses existing project volumes and mismatched keys/config. It verifies all stored segments and candidate execution windows in the restored installation.
 
 For a replacement host, build the local image with `docker compose build api` before restoring. After verification, start `COMPOSE_PROJECT_NAME=orunara-restored docker compose up -d api scheduler` when port 8080 is free. For a disposable rehearsal, stop its Garage with `COMPOSE_PROJECT_NAME=orunara-restored docker compose stop`. Routine stop/start and image recreation retain the three named volumes. The browser's export is separate from the market-data backup.
+
+## Production on workers.dev
+
+Build the sibling web checkout with `npm ci && npm run build`. The production
+Compose project is `orunara-production`. Initialize its storage once and start
+it from this directory:
+
+```sh
+COMPOSE_PROJECT_NAME=orunara-production ./ops/init.sh
+docker compose -p orunara-production -f docker-compose.yml -f compose.tunnel.yml up -d --build
+docker compose -p orunara-production exec -T scheduler orunara fixture
+```
+
+The named Orunara tunnel reads its token from the rootless Docker owner's
+0600 file at `~/.config/orunara/tunnel-token`. Its VPC HTTP service resolves
+`caddy` using Docker DNS at 127.0.0.11 and connects to port 8080. Deploy
+the Worker with `wrangler deploy -c cloudflare/wrangler.jsonc`. The Worker,
+connector, volumes and networks belong to Orunara. The production site
+serves the synthetic fixture. Keep real archives on a private installation.

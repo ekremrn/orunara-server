@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Added a dedicated workers.dev deployment with private Caddy and an Orunara tunnel.
 
 - Select one random matching scenario in SQLite using the browser’s seen episode IDs.
 

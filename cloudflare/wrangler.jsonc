@@ -1,0 +1,8 @@
+{
+  "name": "orunara",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-11-30",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vpc_services": [{"binding": "ORUNARA_WEB", "service_id": "01a22bf5-aa50-75c1-ae4e-0b243d4d7726"}]
+}
