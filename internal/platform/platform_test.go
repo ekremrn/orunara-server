@@ -46,11 +46,11 @@ func TestUTCAndCoverage(t *testing.T) {
 	}
 	cursor := s.Anchor + 37*60
 	for _, iv := range []int64{3600, 86400, 604800} {
-		bars, e := p.history(ctx, s, iv, cursor, cursor, 4)
+		start := bucket(cursor-1, iv)
+		bars, e := p.history(ctx, s, iv, start-3*iv, cursor, 4)
 		if e != nil {
 			t.Fatal(e)
 		}
-		start := bucket(cursor-1, iv)
 		var expected []Bar
 		if e = p.rangeBars(ctx, s.Instrument, 60, start, cursor, func(b Bar) { merge(&expected, b, iv) }); e != nil {
 			t.Fatal(e)
@@ -128,6 +128,125 @@ func TestUTCAndCoverage(t *testing.T) {
 		t.Fatal("corrected catalog remained ready")
 	}
 }
+// TestRangeQueriesSessionAndAftermath covers the range-based chart contract:
+// ascending bars inside an explicit window, forward cursors, coverage ranges,
+// the combined session payload and post-scenario aftermath paging.
+func TestRangeQueriesSessionAndAftermath(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	if e := p.Fixture(ctx); e != nil {
+		t.Fatal(e)
+	}
+	h := p.Handler()
+	s, e := scanScenario(p.DB.QueryRow(selection + " ORDER BY anchor LIMIT 1"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	end, _, e := p.extension(s)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if end <= s.End {
+		t.Skip("fixture scenario has no aftermath coverage")
+	}
+	from := s.Anchor - 24*3600
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/history?interval=1h&from=%d&to=%d&limit=10", s.ID, from, s.Anchor), nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var page wire.CandlePage
+	if e = proto.Unmarshal(w.Body.Bytes(), &page); e != nil {
+		t.Fatal(e)
+	}
+	if len(page.Bars) == 0 || len(page.Bars) != 10 {
+		t.Fatal("history page did not honor the limit")
+	}
+	if page.Bars[0].OpenUtcSeconds < bucket(from, 3600) || page.Bars[len(page.Bars)-1].OpenUtcSeconds >= s.Anchor {
+		t.Fatal("history bars outside the requested range")
+	}
+	if page.NextCursor != page.Bars[len(page.Bars)-1].OpenUtcSeconds+3600 {
+		t.Fatal("missing forward cursor")
+	}
+	if len(page.Ranges) == 0 || page.Ranges[0].Start < from || page.Ranges[len(page.Ranges)-1].End < s.Anchor {
+		t.Fatal("coverage ranges do not span the request")
+	}
+	resume := httptest.NewRecorder()
+	h.ServeHTTP(resume, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/history?interval=1h&from=%d&to=%d", s.ID, page.NextCursor, s.Anchor), nil))
+	if resume.Code != 200 {
+		t.Fatal(resume.Body.String())
+	}
+	var continued wire.CandlePage
+	if e = proto.Unmarshal(resume.Body.Bytes(), &continued); e != nil {
+		t.Fatal(e)
+	}
+	if continued.Bars[0].OpenUtcSeconds != page.NextCursor || continued.NextCursor != 0 {
+		t.Fatal("history paging did not resume and close at the anchor")
+	}
+
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/api/scenarios/"+s.ID+"/session", nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var session wire.Session
+	if e = proto.Unmarshal(w.Body.Bytes(), &session); e != nil {
+		t.Fatal(e)
+	}
+	d := Intervals[s.Interval]
+	if session.Manifest.Id != s.ID || session.Manifest.Anchor != s.Anchor || session.Manifest.VerifiedEnd != end {
+		t.Fatal("session manifest mismatch")
+	}
+	historyBars := session.History.Bars
+	if len(historyBars) == 0 {
+		t.Fatal("session history is empty")
+	}
+	lastHistory := historyBars[len(historyBars)-1]
+	if lastHistory.OpenUtcSeconds >= s.Anchor || lastHistory.OpenUtcSeconds+d < s.Anchor {
+		t.Fatal("session history does not end at the anchor")
+	}
+	minutesBars := session.Minutes.Bars
+	if len(minutesBars) == 0 || minutesBars[0].OpenUtcSeconds != s.Anchor {
+		t.Fatal("session minutes do not start at the anchor")
+	}
+
+	w = httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/aftermath?limit=60", s.ID), nil))
+	if w.Code != 200 {
+		t.Fatal(w.Body.String())
+	}
+	var am wire.CandlePage
+	if e = proto.Unmarshal(w.Body.Bytes(), &am); e != nil {
+		t.Fatal(e)
+	}
+	if len(am.Bars) == 0 || am.Bars[0].OpenUtcSeconds < s.End {
+		t.Fatal("aftermath bars do not follow the scenario window")
+	}
+	resumed := httptest.NewRecorder()
+	h.ServeHTTP(resumed, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/aftermath?cursor=%d&limit=60", s.ID, am.NextCursor), nil))
+	if resumed.Code != 200 {
+		t.Fatal(resumed.Body.String())
+	}
+	var next wire.CandlePage
+	if e = proto.Unmarshal(resumed.Body.Bytes(), &next); e != nil {
+		t.Fatal(e)
+	}
+	if next.Bars[0].OpenUtcSeconds != am.NextCursor {
+		t.Fatal("aftermath paging did not resume at the cursor")
+	}
+	final := httptest.NewRecorder()
+	h.ServeHTTP(final, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/aftermath?cursor=%d&limit=60", s.ID, end), nil))
+	if final.Code != 200 {
+		t.Fatal(final.Body.String())
+	}
+	var tail wire.CandlePage
+	if e = proto.Unmarshal(final.Body.Bytes(), &tail); e != nil {
+		t.Fatal(e)
+	}
+	if len(tail.Bars) != 0 || tail.NextCursor != 0 {
+		t.Fatal("aftermath did not end at the verified boundary")
+	}
+}
 func makeZip(s string) []byte {
 	var b bytes.Buffer
 	w := zip.NewWriter(&b)
@@ -202,7 +321,7 @@ func TestEpisodeAndThresholds(t *testing.T) {
 	}
 }
 func TestWireVector(t *testing.T) {
-	b, e := wirePage([]Bar{{T: 1711929600, O: 100 * scale, H: 102 * scale, L: 99 * scale, C: 101 * scale, V: 9007199254740993}}, 1711929660)
+	b, e := wirePage([]Bar{{T: 1711929600, O: 100 * scale, H: 102 * scale, L: 99 * scale, C: 101 * scale, V: 9007199254740993}}, 1711929660, nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -218,7 +337,7 @@ func TestTransportMeasurement(t *testing.T) {
 		for ts := int64(1711929600); ts < 1711929600+int64(n)*step; ts += 60 {
 			merge(&b, fixtureMinute(ts), step)
 		}
-		pb, _ := wirePage(b, b[len(b)-1].T+step)
+		pb, _ := wirePage(b, b[len(b)-1].T+step, nil)
 		var msg wire.CandlePage
 		proto.Unmarshal(pb, &msg)
 		js, _ := json.Marshal(&msg)

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Serve chart reads as minute-aligned range queries with merged coverage ranges, add a protobuf session payload and an aftermath feed that continues past the scenario window.
+
 - Return the manifest during selection on request and share partition loads by hash while serving cached reads independently.
 
 - Remove trading venue from the public scenario contract and keep internal catalog errors in server logs.
