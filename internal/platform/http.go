@@ -72,6 +72,10 @@ func filteredScenarios(r *http.Request) (string, []any) {
 	return q, args
 }
 
+func manifest(s Scenario, end int64, final bool) map[string]any {
+	return map[string]any{"scenario": s, "verifiedEnd": end, "archiveEnd": final, "market": "crypto-spot", "rule": "ohlc-1"}
+}
+
 func (p *Platform) selectScenario(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	var seen []string
@@ -88,6 +92,15 @@ func (p *Platform) selectScenario(w http.ResponseWriter, r *http.Request) {
 	q, args := filteredScenarios(r)
 	sc, err := scanScenario(p.DB.QueryRowContext(r.Context(), q+" AND s.episode NOT IN (SELECT value FROM json_each(?)) ORDER BY random() LIMIT 1", append(args, string(encoded))...))
 	if err == nil {
+		if r.URL.Query().Get("include") == "manifest" {
+			end, final, err := p.extension(sc)
+			if err != nil {
+				problem(w, 503, "catalog", err)
+				return
+			}
+			jsonOut(w, 200, manifest(sc, end, final))
+			return
+		}
 		jsonOut(w, 200, sc)
 		return
 	}
@@ -212,7 +225,7 @@ func (p *Platform) Handler() http.Handler {
 		}
 		switch r.PathValue("part") {
 		case "manifest":
-			jsonOut(w, 200, map[string]any{"scenario": s, "verifiedEnd": end, "archiveEnd": final, "market": "crypto-spot", "rule": "ohlc-1"})
+			jsonOut(w, 200, manifest(s, end, final))
 			return
 		case "source":
 			parts := strings.Split(s.Instrument, "/")

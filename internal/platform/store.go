@@ -39,13 +39,20 @@ type Bar struct {
 	Quote  int64 `parquet:"quote_volume_e8,delta"`
 	Trades int64 `parquet:"trade_count,delta"`
 }
+type objectRead struct {
+	done chan struct{}
+	rows []Bar
+	err  error
+}
+
 type Platform struct {
-	DB    *sql.DB
-	Root  string
-	S3    *minio.Client
-	mu    sync.Mutex
-	cache map[string][]Bar
-	order []string
+	DB      *sql.DB
+	Root    string
+	S3      *minio.Client
+	mu      sync.Mutex
+	loading map[string]*objectRead
+	cache   map[string][]Bar
+	order   []string
 }
 
 func Env(key, fallback string) string {
@@ -74,7 +81,7 @@ func Open(root string) (*Platform, error) {
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}
-	p := &Platform{DB: db, Root: root, cache: map[string][]Bar{}}
+	p := &Platform{DB: db, Root: root, cache: map[string][]Bar{}, loading: map[string]*objectRead{}}
 	if ep := os.Getenv("S3_ENDPOINT"); ep != "" {
 		id, key := os.Getenv("S3_KEY"), os.Getenv("S3_SECRET")
 		if file := os.Getenv("S3_CREDENTIALS"); file != "" {
@@ -112,10 +119,43 @@ func (p *Platform) put(ctx context.Context, key string, b []byte) error {
 }
 func (p *Platform) object(ctx context.Context, key, hash string) ([]Bar, error) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
 	if rows, ok := p.cache[hash]; ok {
+		p.mu.Unlock()
 		return rows, nil
 	}
+	if pending := p.loading[hash]; pending != nil {
+		p.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-pending.done:
+			if errors.Is(pending.err, context.Canceled) && ctx.Err() == nil {
+				return p.object(ctx, key, hash)
+			}
+			return pending.rows, pending.err
+		}
+	}
+	read := &objectRead{done: make(chan struct{})}
+	p.loading[hash] = read
+	p.mu.Unlock()
+
+	read.rows, read.err = p.readObject(ctx, key, hash)
+	p.mu.Lock()
+	if read.err == nil {
+		if len(p.order) >= 6 {
+			delete(p.cache, p.order[0])
+			p.order = p.order[1:]
+		}
+		p.order = append(p.order, hash)
+		p.cache[hash] = read.rows
+	}
+	delete(p.loading, hash)
+	close(read.done)
+	p.mu.Unlock()
+	return read.rows, read.err
+}
+
+func (p *Platform) readObject(ctx context.Context, key, hash string) ([]Bar, error) {
 	var b []byte
 	var e error
 	if p.S3 != nil {
@@ -134,17 +174,7 @@ func (p *Platform) object(ctx context.Context, key, hash string) ([]Bar, error) 
 	if digest(b) != hash {
 		return nil, errors.New("stored object checksum mismatch")
 	}
-	rows, e := parquet.Read[Bar](bytes.NewReader(b), int64(len(b)))
-	if e != nil {
-		return nil, e
-	}
-	if len(p.order) >= 6 {
-		delete(p.cache, p.order[0])
-		p.order = p.order[1:]
-	}
-	p.order = append(p.order, hash)
-	p.cache[hash] = rows
-	return rows, nil
+	return parquet.Read[Bar](bytes.NewReader(b), int64(len(b)))
 }
 func validate(rows []Bar, step int64) error {
 	if len(rows) == 0 {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Return the manifest during selection on request and share partition loads by hash while serving cached reads independently.
+
 - Remove trading venue from the public scenario contract and keep internal catalog errors in server logs.
 
 - Limit API request frequency in the Worker and concurrent chart reads on the server.

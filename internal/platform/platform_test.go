@@ -70,6 +70,17 @@ func TestUTCAndCoverage(t *testing.T) {
 		t.Fatal("idempotence")
 	}
 	h := p.Handler()
+	pick := httptest.NewRecorder()
+	h.ServeHTTP(pick, httptest.NewRequest("POST", "/api/scenarios/select?include=manifest", strings.NewReader("[]")))
+	var selected struct{ Scenario Scenario }
+	if err := json.Unmarshal(pick.Body.Bytes(), &selected); err != nil || selected.Scenario.ID == "" {
+		t.Fatalf("invalid selection manifest: %s", pick.Body)
+	}
+	standalone := httptest.NewRecorder()
+	h.ServeHTTP(standalone, httptest.NewRequest("GET", "/api/scenarios/"+selected.Scenario.ID+"/manifest", nil))
+	if !bytes.Equal(pick.Body.Bytes(), standalone.Body.Bytes()) {
+		t.Fatal("selection and standalone manifests differ")
+	}
 	reveal := httptest.NewRecorder()
 	h.ServeHTTP(reveal, httptest.NewRequest("GET", "/api/scenarios/"+s.ID+"/source", nil))
 	var source map[string]any
@@ -347,5 +358,46 @@ func TestChartConcurrencyLimit(t *testing.T) {
 	}
 	if w := read(); w.Code != 404 {
 		t.Fatalf("chart slot was not released: %d", w.Code)
+	}
+}
+
+func TestColdObjectDoesNotBlockCachedRead(t *testing.T) {
+	p := openTest(t)
+	p.cache["warm"] = []Bar{{T: 60}}
+	objects := filepath.Join(p.Root, "objects")
+	if err := os.MkdirAll(objects, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(objects, "cold")
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.object(context.Background(), "cold", "invalid")
+		done <- err
+	}()
+	// Opening the writer pairs with the reader. Keep it open to stall disk I/O.
+	writer, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Close()
+	warm := make(chan bool, 1)
+	go func() {
+		rows, err := p.object(context.Background(), "", "warm")
+		warm <- err == nil && len(rows) == 1 && rows[0].T == 60
+	}()
+	select {
+	case ok := <-warm:
+		if !ok {
+			t.Fatal("cached result changed")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("cached read blocked by unrelated disk read")
+	}
+	writer.Close()
+	if err := <-done; err == nil {
+		t.Fatal("invalid object was cached")
 	}
 }
