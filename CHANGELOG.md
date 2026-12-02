@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep cursor-based chart clients compatible and bound range reads to available candle buckets on the requested page.
+
 - Serve chart reads as minute-aligned range queries with merged coverage ranges, add a protobuf session payload and an aftermath feed that continues past the scenario window.
 
 - Return the manifest during selection on request and share partition loads by hash while serving cached reads independently.

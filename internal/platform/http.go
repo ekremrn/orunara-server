@@ -136,6 +136,90 @@ func (p *Platform) coverage(id string, steps []int64, from, to int64) ([]*wire.R
 	return out, nil
 }
 
+// historyRange plans pages from verified metadata before reading any candle objects.
+// A bucket crossing a gap cannot supply an OHLC bar.
+func (p *Platform) historyRange(ctx context.Context, s Scenario, d, from, to, limit int64) ([]Bar, int64, []*wire.Range, error) {
+	type run struct{ start, end, step int64 }
+	var runs []run
+	addMinutes := func(start, end int64) error {
+		if start >= end {
+			return nil
+		}
+		spans, err := p.coverage(s.Instrument, []int64{60}, start, end)
+		for _, span := range spans {
+			runs = append(runs, run{span.Start, span.End, 60})
+		}
+		return err
+	}
+	cursor := from
+	if d >= 900 {
+		// Only complete coarse candles may be used before the anchor.
+		start := (from + 899) / 900 * 900
+		end := min(to, s.Anchor) / 900 * 900
+		if start < end {
+			spans, err := p.coverage(s.Instrument, []int64{900}, start, end)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			for _, span := range spans {
+				if err := addMinutes(cursor, span.Start); err != nil {
+					return nil, 0, nil, err
+				}
+				runs = append(runs, run{span.Start, span.End, 900})
+				cursor = span.End
+			}
+		}
+	}
+	if err := addMinutes(cursor, to); err != nil {
+		return nil, 0, nil, err
+	}
+	var ranges []*wire.Range
+	for _, r := range runs {
+		if n := len(ranges); n > 0 && ranges[n-1].End == r.start {
+			ranges[n-1].End = r.end
+		} else {
+			ranges = append(ranges, &wire.Range{Start: r.start, End: r.end})
+		}
+	}
+	var bars []Bar
+	runIndex := 0
+	for _, span := range ranges {
+		start := bucket(span.Start, d)
+		if start < span.Start {
+			start += d
+		}
+		end := span.End
+		if end < to {
+			end = bucket(end, d)
+		}
+		if start >= end {
+			continue
+		}
+		remaining := limit - int64(len(bars))
+		if remaining == 0 {
+			return bars, start, ranges, nil
+		}
+		pageEnd := min(end, start+remaining*d)
+		for runIndex < len(runs) && runs[runIndex].start < pageEnd {
+			r := runs[runIndex]
+			lo, hi := max(start, r.start), min(pageEnd, r.end)
+			if lo < hi {
+				if err := p.rangeBars(ctx, s.Instrument, r.step, lo, hi, func(b Bar) { merge(&bars, b, d) }); err != nil {
+					return nil, 0, nil, err
+				}
+			}
+			if r.end > pageEnd {
+				break
+			}
+			runIndex++
+		}
+		if pageEnd < end {
+			return bars, pageEnd, ranges, nil
+		}
+	}
+	return bars, 0, ranges, nil
+}
+
 // minutesRange serves execution minutes from `from` forward, stopping at a gap
 // or the page bound. The returned cursor is the resume time, or zero when the
 // window is exhausted.
@@ -168,22 +252,70 @@ func (p *Platform) minutesRange(ctx context.Context, s Scenario, from, to, n int
 	return bars, next, nil
 }
 
+func (p *Platform) legacyPage(w http.ResponseWriter, r *http.Request, s Scenario, end int64, final bool) {
+	cursor, e := num(r, "cursor", s.Anchor)
+	if e != nil || cursor < s.Anchor || cursor > end || cursor%60 != 0 {
+		problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+		return
+	}
+	limit, e := num(r, "limit", 256)
+	if e != nil || limit < 1 || limit > 2048 {
+		problem(w, 400, "range", errors.New("Limit must be 1–2048"))
+		return
+	}
+	var bars []Bar
+	var next int64
+	if r.PathValue("part") == "history" {
+		d := Intervals[r.URL.Query().Get("interval")]
+		before, err := num(r, "before", cursor)
+		if d == 0 || err != nil || before%60 != 0 || before > cursor || before < 0 {
+			problem(w, 400, "interval", errors.New("Invalid history parameters"))
+			return
+		}
+		bars, e = p.history(r.Context(), s, d, bucket(before-1, d)-(limit-1)*d, before, limit)
+		if len(bars) > 0 {
+			next = bars[0].T
+		}
+	} else {
+		if cursor == end {
+			code := "gap"
+			if final {
+				code = "archive_end"
+			}
+			problem(w, 409, code, errors.New("End of continuous verified minutes"))
+			return
+		}
+		next = min(end, cursor+limit*60)
+		e = p.rangeBars(r.Context(), s.Instrument, 60, cursor, next, func(b Bar) { bars = append(bars, b) })
+	}
+	if e != nil {
+		if errors.Is(e, errGap) {
+			problem(w, 409, "gap", errors.New("A gap interrupts verified chart coverage"))
+		} else {
+			slog.Error("read candles", "error", e)
+			problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+		}
+		return
+	}
+	b, e := wirePage(bars, next, nil)
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	protoOut(w, r, b)
+}
+
 func (p *Platform) session(w http.ResponseWriter, r *http.Request, s Scenario, end int64, final bool) {
 	d := Intervals[s.Interval]
 	if d == 0 {
 		d = 900
 	}
-	bars, e := p.history(r.Context(), s, d, max(s.History, bucket(s.Anchor-1, d)-255*d), s.Anchor, 256)
+	bars, nextHistory, ranges, e := p.historyRange(r.Context(), s, d, max(s.History, bucket(s.Anchor-1, d)-255*d), s.Anchor, 256)
 	if e != nil {
 		problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
 		return
 	}
-	ranges, e := p.coverage(s.Instrument, coverageSteps(d), max(s.History, bucket(s.Anchor-1, d)-255*d), s.Anchor)
-	if e != nil {
-		problem(w, 503, "catalog", e)
-		return
-	}
-	history, e := wirePage(bars, 0, ranges)
+	history, e := wirePage(bars, nextHistory, ranges)
 	if e != nil {
 		problem(w, 500, "encoding", e)
 		return
@@ -418,6 +550,11 @@ func (p *Platform) Handler() http.Handler {
 			p.aftermath(w, r, s, end)
 			return
 		}
+		q := r.URL.Query()
+		if !q.Has("from") && !q.Has("to") && (q.Has("cursor") || q.Has("before")) {
+			p.legacyPage(w, r, s, end, final)
+			return
+		}
 		limit, e := limitParam(r, 256)
 		if e != nil {
 			problem(w, 400, "range", e)
@@ -443,21 +580,9 @@ func (p *Platform) Handler() http.Handler {
 				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
 				return
 			}
-			bars, e = p.history(r.Context(), s, d, from, to, limit)
+			bars, next, ranges, e = p.historyRange(r.Context(), s, d, from, to, limit)
 			if e != nil {
-				slog.Error("read candles", "error", e)
 				problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
-				return
-			}
-			if len(bars) > 0 {
-				next = bars[len(bars)-1].T + d
-				if next >= to {
-					next = 0
-				}
-			}
-			ranges, e = p.coverage(s.Instrument, coverageSteps(d), from, to)
-			if e != nil {
-				problem(w, 503, "catalog", e)
 				return
 			}
 		} else {
@@ -508,16 +633,6 @@ func (p *Platform) Handler() http.Handler {
 		mux.ServeHTTP(rw, r)
 		slog.Info("request", "id", id, "path", r.URL.Path, "elapsed_ms", time.Since(start).Milliseconds(), "result", rw.status, "error_code", rw.code)
 	})
-}
-
-// coverageSteps lists the segment intervals that describe available coverage
-// for a chart interval. Fine minute data owns sub-15m charts; coarse segments
-// may cover history that minute data never hydrated.
-func coverageSteps(d int64) []int64 {
-	if d < 900 {
-		return []int64{60}
-	}
-	return []int64{900, 60}
 }
 
 type statusWriter struct {

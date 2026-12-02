@@ -128,6 +128,7 @@ func TestUTCAndCoverage(t *testing.T) {
 		t.Fatal("corrected catalog remained ready")
 	}
 }
+
 // TestRangeQueriesSessionAndAftermath covers the range-based chart contract:
 // ascending bars inside an explicit window, forward cursors, coverage ranges,
 // the combined session payload and post-scenario aftermath paging.
@@ -149,6 +150,22 @@ func TestRangeQueriesSessionAndAftermath(t *testing.T) {
 	if end <= s.End {
 		t.Skip("fixture scenario has no aftermath coverage")
 	}
+	for _, part := range []string{"minutes", "history"} {
+		cursor := s.Anchor + 1024*60
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/%s?cursor=%d&before=%d&interval=1m&limit=2", s.ID, part, cursor, cursor), nil))
+		var legacy wire.CandlePage
+		if w.Code != 200 || proto.Unmarshal(w.Body.Bytes(), &legacy) != nil || len(legacy.Bars) != 2 {
+			t.Fatalf("%s legacy page: %d", part, w.Code)
+		}
+		start, next := cursor, cursor+120
+		if part == "history" {
+			start, next = cursor-120, cursor-120
+		}
+		if legacy.Bars[0].OpenUtcSeconds != start || legacy.NextCursor != next {
+			t.Fatalf("%s legacy cursor: %v", part, &legacy)
+		}
+	}
 	from := s.Anchor - 24*3600
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/api/scenarios/%s/history?interval=1h&from=%d&to=%d&limit=10", s.ID, from, s.Anchor), nil))
@@ -162,7 +179,7 @@ func TestRangeQueriesSessionAndAftermath(t *testing.T) {
 	if len(page.Bars) == 0 || len(page.Bars) != 10 {
 		t.Fatal("history page did not honor the limit")
 	}
-	if page.Bars[0].OpenUtcSeconds < bucket(from, 3600) || page.Bars[len(page.Bars)-1].OpenUtcSeconds >= s.Anchor {
+	if page.Bars[0].OpenUtcSeconds < from || page.Bars[len(page.Bars)-1].OpenUtcSeconds >= s.Anchor {
 		t.Fatal("history bars outside the requested range")
 	}
 	if page.NextCursor != page.Bars[len(page.Bars)-1].OpenUtcSeconds+3600 {
@@ -245,6 +262,36 @@ func TestRangeQueriesSessionAndAftermath(t *testing.T) {
 	}
 	if len(tail.Bars) != 0 || tail.NextCursor != 0 {
 		t.Fatal("aftermath did not end at the verified boundary")
+	}
+}
+func TestHistoryGapAndPageBound(t *testing.T) {
+	p := openTest(t)
+	ctx := context.Background()
+	const id = "synthetic/ranges"
+	if _, err := p.DB.Exec("INSERT INTO instruments(id,provider,symbol,origin) VALUES(?,?,?,?)", id, "test", "ranges", "synthetic"); err != nil {
+		t.Fatal(err)
+	}
+	for i, start := range []int64{0, 600, 900} {
+		var rows []Bar
+		for ts := start; ts < start+300; ts += 60 {
+			rows = append(rows, fixtureMinute(ts))
+		}
+		if err := p.install(ctx, id, fmt.Sprint(i), "fixture", 60, rows); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s := Scenario{Instrument: id}
+	bars, next, ranges, err := p.historyRange(ctx, s, 300, 60, 1200, 5)
+	if err != nil || len(bars) != 2 || bars[0].T != 600 || bars[1].T != 900 || next != 0 || len(ranges) != 2 || ranges[0].End != 300 || ranges[1].Start != 600 {
+		t.Fatalf("unaligned range and gap: bars=%v next=%d ranges=%v err=%v", bars, next, ranges, err)
+	}
+	// An unreadable later object cannot affect the first page.
+	if _, err := p.DB.Exec("UPDATE data_segments SET object_key='missing', stored_sha='missing' WHERE period='1'"); err != nil {
+		t.Fatal(err)
+	}
+	bars, next, _, err = p.historyRange(ctx, s, 300, 0, 1200, 1)
+	if err != nil || len(bars) != 1 || bars[0].T != 0 || next != 600 {
+		t.Fatalf("bounded first page: %v %d %v", bars, next, err)
 	}
 }
 func makeZip(s string) []byte {
