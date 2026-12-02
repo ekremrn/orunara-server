@@ -432,11 +432,12 @@ func (p *Platform) Handler() http.Handler {
 				problem(w, 400, "interval", errors.New("Invalid history interval"))
 				return
 			}
-			from, e := rangeParam(r, "from", s.History, s.History, end)
+			from, e := rangeParam(r, "from", s.History, 0, end)
 			if e != nil {
 				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
 				return
 			}
+			from = max(from, s.History)
 			to, e := rangeParam(r, "to", end, s.History, end)
 			if e != nil || from >= to {
 				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
