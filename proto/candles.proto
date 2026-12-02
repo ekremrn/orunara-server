@@ -9,8 +9,35 @@ message Candle {
   int64 close_e8 = 5;
   int64 volume_e8 = 6;
 }
+message Range {
+  int64 start = 1;
+  int64 end = 2;
+}
 message CandlePage {
   repeated Candle bars = 1;
   int64 next_cursor = 2;
   string fingerprint = 3;
+  repeated Range ranges = 4;
+}
+message Manifest {
+  string id = 1;
+  string episode = 2;
+  string style = 3;
+  string interval = 4;
+  string volatility = 5;
+  string regime = 6;
+  string origin = 7;
+  int64 anchor = 8;
+  int64 end = 9;
+  int64 price_e8 = 10;
+  int64 history_start = 11;
+  int64 verified_end = 12;
+  bool archive_end = 13;
+  string market = 14;
+  string rule = 15;
+}
+message Session {
+  Manifest manifest = 1;
+  CandlePage history = 2;
+  CandlePage minutes = 3;
 }

@@ -105,18 +105,71 @@ func (x *Candle) GetVolumeE8() int64 {
 	return 0
 }
 
+type Range struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Start         int64                  `protobuf:"varint,1,opt,name=start,proto3" json:"start,omitempty"`
+	End           int64                  `protobuf:"varint,2,opt,name=end,proto3" json:"end,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Range) Reset() {
+	*x = Range{}
+	mi := &file_candles_proto_msgTypes[1]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Range) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Range) ProtoMessage() {}
+
+func (x *Range) ProtoReflect() protoreflect.Message {
+	mi := &file_candles_proto_msgTypes[1]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Range.ProtoReflect.Descriptor instead.
+func (*Range) Descriptor() ([]byte, []int) {
+	return file_candles_proto_rawDescGZIP(), []int{1}
+}
+
+func (x *Range) GetStart() int64 {
+	if x != nil {
+		return x.Start
+	}
+	return 0
+}
+
+func (x *Range) GetEnd() int64 {
+	if x != nil {
+		return x.End
+	}
+	return 0
+}
+
 type CandlePage struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Bars          []*Candle              `protobuf:"bytes,1,rep,name=bars,proto3" json:"bars,omitempty"`
 	NextCursor    int64                  `protobuf:"varint,2,opt,name=next_cursor,json=nextCursor,proto3" json:"next_cursor,omitempty"`
 	Fingerprint   string                 `protobuf:"bytes,3,opt,name=fingerprint,proto3" json:"fingerprint,omitempty"`
+	Ranges        []*Range               `protobuf:"bytes,4,rep,name=ranges,proto3" json:"ranges,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CandlePage) Reset() {
 	*x = CandlePage{}
-	mi := &file_candles_proto_msgTypes[1]
+	mi := &file_candles_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -128,7 +181,7 @@ func (x *CandlePage) String() string {
 func (*CandlePage) ProtoMessage() {}
 
 func (x *CandlePage) ProtoReflect() protoreflect.Message {
-	mi := &file_candles_proto_msgTypes[1]
+	mi := &file_candles_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -141,7 +194,7 @@ func (x *CandlePage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CandlePage.ProtoReflect.Descriptor instead.
 func (*CandlePage) Descriptor() ([]byte, []int) {
-	return file_candles_proto_rawDescGZIP(), []int{1}
+	return file_candles_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *CandlePage) GetBars() []*Candle {
@@ -165,6 +218,229 @@ func (x *CandlePage) GetFingerprint() string {
 	return ""
 }
 
+func (x *CandlePage) GetRanges() []*Range {
+	if x != nil {
+		return x.Ranges
+	}
+	return nil
+}
+
+type Manifest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Episode       string                 `protobuf:"bytes,2,opt,name=episode,proto3" json:"episode,omitempty"`
+	Style         string                 `protobuf:"bytes,3,opt,name=style,proto3" json:"style,omitempty"`
+	Interval      string                 `protobuf:"bytes,4,opt,name=interval,proto3" json:"interval,omitempty"`
+	Volatility    string                 `protobuf:"bytes,5,opt,name=volatility,proto3" json:"volatility,omitempty"`
+	Regime        string                 `protobuf:"bytes,6,opt,name=regime,proto3" json:"regime,omitempty"`
+	Origin        string                 `protobuf:"bytes,7,opt,name=origin,proto3" json:"origin,omitempty"`
+	Anchor        int64                  `protobuf:"varint,8,opt,name=anchor,proto3" json:"anchor,omitempty"`
+	End           int64                  `protobuf:"varint,9,opt,name=end,proto3" json:"end,omitempty"`
+	PriceE8       int64                  `protobuf:"varint,10,opt,name=price_e8,json=priceE8,proto3" json:"price_e8,omitempty"`
+	HistoryStart  int64                  `protobuf:"varint,11,opt,name=history_start,json=historyStart,proto3" json:"history_start,omitempty"`
+	VerifiedEnd   int64                  `protobuf:"varint,12,opt,name=verified_end,json=verifiedEnd,proto3" json:"verified_end,omitempty"`
+	ArchiveEnd    bool                   `protobuf:"varint,13,opt,name=archive_end,json=archiveEnd,proto3" json:"archive_end,omitempty"`
+	Market        string                 `protobuf:"bytes,14,opt,name=market,proto3" json:"market,omitempty"`
+	Rule          string                 `protobuf:"bytes,15,opt,name=rule,proto3" json:"rule,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Manifest) Reset() {
+	*x = Manifest{}
+	mi := &file_candles_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Manifest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Manifest) ProtoMessage() {}
+
+func (x *Manifest) ProtoReflect() protoreflect.Message {
+	mi := &file_candles_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Manifest.ProtoReflect.Descriptor instead.
+func (*Manifest) Descriptor() ([]byte, []int) {
+	return file_candles_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *Manifest) GetId() string {
+	if x != nil {
+		return x.Id
+	}
+	return ""
+}
+
+func (x *Manifest) GetEpisode() string {
+	if x != nil {
+		return x.Episode
+	}
+	return ""
+}
+
+func (x *Manifest) GetStyle() string {
+	if x != nil {
+		return x.Style
+	}
+	return ""
+}
+
+func (x *Manifest) GetInterval() string {
+	if x != nil {
+		return x.Interval
+	}
+	return ""
+}
+
+func (x *Manifest) GetVolatility() string {
+	if x != nil {
+		return x.Volatility
+	}
+	return ""
+}
+
+func (x *Manifest) GetRegime() string {
+	if x != nil {
+		return x.Regime
+	}
+	return ""
+}
+
+func (x *Manifest) GetOrigin() string {
+	if x != nil {
+		return x.Origin
+	}
+	return ""
+}
+
+func (x *Manifest) GetAnchor() int64 {
+	if x != nil {
+		return x.Anchor
+	}
+	return 0
+}
+
+func (x *Manifest) GetEnd() int64 {
+	if x != nil {
+		return x.End
+	}
+	return 0
+}
+
+func (x *Manifest) GetPriceE8() int64 {
+	if x != nil {
+		return x.PriceE8
+	}
+	return 0
+}
+
+func (x *Manifest) GetHistoryStart() int64 {
+	if x != nil {
+		return x.HistoryStart
+	}
+	return 0
+}
+
+func (x *Manifest) GetVerifiedEnd() int64 {
+	if x != nil {
+		return x.VerifiedEnd
+	}
+	return 0
+}
+
+func (x *Manifest) GetArchiveEnd() bool {
+	if x != nil {
+		return x.ArchiveEnd
+	}
+	return false
+}
+
+func (x *Manifest) GetMarket() string {
+	if x != nil {
+		return x.Market
+	}
+	return ""
+}
+
+func (x *Manifest) GetRule() string {
+	if x != nil {
+		return x.Rule
+	}
+	return ""
+}
+
+type Session struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Manifest      *Manifest              `protobuf:"bytes,1,opt,name=manifest,proto3" json:"manifest,omitempty"`
+	History       *CandlePage            `protobuf:"bytes,2,opt,name=history,proto3" json:"history,omitempty"`
+	Minutes       *CandlePage            `protobuf:"bytes,3,opt,name=minutes,proto3" json:"minutes,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Session) Reset() {
+	*x = Session{}
+	mi := &file_candles_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Session) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Session) ProtoMessage() {}
+
+func (x *Session) ProtoReflect() protoreflect.Message {
+	mi := &file_candles_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Session.ProtoReflect.Descriptor instead.
+func (*Session) Descriptor() ([]byte, []int) {
+	return file_candles_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *Session) GetManifest() *Manifest {
+	if x != nil {
+		return x.Manifest
+	}
+	return nil
+}
+
+func (x *Session) GetHistory() *CandlePage {
+	if x != nil {
+		return x.History
+	}
+	return nil
+}
+
+func (x *Session) GetMinutes() *CandlePage {
+	if x != nil {
+		return x.Minutes
+	}
+	return nil
+}
+
 var File_candles_proto protoreflect.FileDescriptor
 
 const file_candles_proto_rawDesc = "" +
@@ -177,13 +453,41 @@ const file_candles_proto_rawDesc = "" +
 	"\ahigh_e8\x18\x03 \x01(\x03R\x06highE8\x12\x15\n" +
 	"\x06low_e8\x18\x04 \x01(\x03R\x05lowE8\x12\x19\n" +
 	"\bclose_e8\x18\x05 \x01(\x03R\acloseE8\x12\x1b\n" +
-	"\tvolume_e8\x18\x06 \x01(\x03R\bvolumeE8\"w\n" +
+	"\tvolume_e8\x18\x06 \x01(\x03R\bvolumeE8\"/\n" +
+	"\x05Range\x12\x14\n" +
+	"\x05start\x18\x01 \x01(\x03R\x05start\x12\x10\n" +
+	"\x03end\x18\x02 \x01(\x03R\x03end\"\xa2\x01\n" +
 	"\n" +
 	"CandlePage\x12&\n" +
 	"\x04bars\x18\x01 \x03(\v2\x12.orunara.v1.CandleR\x04bars\x12\x1f\n" +
 	"\vnext_cursor\x18\x02 \x01(\x03R\n" +
 	"nextCursor\x12 \n" +
-	"\vfingerprint\x18\x03 \x01(\tR\vfingerprintB$Z\"orunara.local/server/internal/wireb\x06proto3"
+	"\vfingerprint\x18\x03 \x01(\tR\vfingerprint\x12)\n" +
+	"\x06ranges\x18\x04 \x03(\v2\x11.orunara.v1.RangeR\x06ranges\"\x90\x03\n" +
+	"\bManifest\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\x12\x18\n" +
+	"\aepisode\x18\x02 \x01(\tR\aepisode\x12\x14\n" +
+	"\x05style\x18\x03 \x01(\tR\x05style\x12\x1a\n" +
+	"\binterval\x18\x04 \x01(\tR\binterval\x12\x1e\n" +
+	"\n" +
+	"volatility\x18\x05 \x01(\tR\n" +
+	"volatility\x12\x16\n" +
+	"\x06regime\x18\x06 \x01(\tR\x06regime\x12\x16\n" +
+	"\x06origin\x18\a \x01(\tR\x06origin\x12\x16\n" +
+	"\x06anchor\x18\b \x01(\x03R\x06anchor\x12\x10\n" +
+	"\x03end\x18\t \x01(\x03R\x03end\x12\x19\n" +
+	"\bprice_e8\x18\n" +
+	" \x01(\x03R\apriceE8\x12#\n" +
+	"\rhistory_start\x18\v \x01(\x03R\fhistoryStart\x12!\n" +
+	"\fverified_end\x18\f \x01(\x03R\vverifiedEnd\x12\x1f\n" +
+	"\varchive_end\x18\r \x01(\bR\n" +
+	"archiveEnd\x12\x16\n" +
+	"\x06market\x18\x0e \x01(\tR\x06market\x12\x12\n" +
+	"\x04rule\x18\x0f \x01(\tR\x04rule\"\x9f\x01\n" +
+	"\aSession\x120\n" +
+	"\bmanifest\x18\x01 \x01(\v2\x14.orunara.v1.ManifestR\bmanifest\x120\n" +
+	"\ahistory\x18\x02 \x01(\v2\x16.orunara.v1.CandlePageR\ahistory\x120\n" +
+	"\aminutes\x18\x03 \x01(\v2\x16.orunara.v1.CandlePageR\aminutesB$Z\"orunara.local/server/internal/wireb\x06proto3"
 
 var (
 	file_candles_proto_rawDescOnce sync.Once
@@ -197,18 +501,25 @@ func file_candles_proto_rawDescGZIP() []byte {
 	return file_candles_proto_rawDescData
 }
 
-var file_candles_proto_msgTypes = make([]protoimpl.MessageInfo, 2)
+var file_candles_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_candles_proto_goTypes = []any{
 	(*Candle)(nil),     // 0: orunara.v1.Candle
-	(*CandlePage)(nil), // 1: orunara.v1.CandlePage
+	(*Range)(nil),      // 1: orunara.v1.Range
+	(*CandlePage)(nil), // 2: orunara.v1.CandlePage
+	(*Manifest)(nil),   // 3: orunara.v1.Manifest
+	(*Session)(nil),    // 4: orunara.v1.Session
 }
 var file_candles_proto_depIdxs = []int32{
 	0, // 0: orunara.v1.CandlePage.bars:type_name -> orunara.v1.Candle
-	1, // [1:1] is the sub-list for method output_type
-	1, // [1:1] is the sub-list for method input_type
-	1, // [1:1] is the sub-list for extension type_name
-	1, // [1:1] is the sub-list for extension extendee
-	0, // [0:1] is the sub-list for field type_name
+	1, // 1: orunara.v1.CandlePage.ranges:type_name -> orunara.v1.Range
+	3, // 2: orunara.v1.Session.manifest:type_name -> orunara.v1.Manifest
+	2, // 3: orunara.v1.Session.history:type_name -> orunara.v1.CandlePage
+	2, // 4: orunara.v1.Session.minutes:type_name -> orunara.v1.CandlePage
+	5, // [5:5] is the sub-list for method output_type
+	5, // [5:5] is the sub-list for method input_type
+	5, // [5:5] is the sub-list for extension type_name
+	5, // [5:5] is the sub-list for extension extendee
+	0, // [0:5] is the sub-list for field type_name
 }
 
 func init() { file_candles_proto_init() }
@@ -222,7 +533,7 @@ func file_candles_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_candles_proto_rawDesc), len(file_candles_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   2,
+			NumMessages:   5,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

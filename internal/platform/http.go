@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -38,8 +39,8 @@ func problem(w http.ResponseWriter, status int, code string, e error) {
 	}
 	jsonOut(w, status, map[string]string{"code": code, "message": message})
 }
-func wirePage(rows []Bar, next int64) ([]byte, error) {
-	page := &wire.CandlePage{NextCursor: next}
+func wirePage(rows []Bar, next int64, ranges []*wire.Range) ([]byte, error) {
+	page := &wire.CandlePage{NextCursor: next, Ranges: ranges}
 	for _, b := range rows {
 		page.Bars = append(page.Bars, &wire.Candle{OpenUtcSeconds: b.T, OpenE8: b.O, HighE8: b.H, LowE8: b.L, CloseE8: b.C, VolumeE8: b.V})
 	}
@@ -74,6 +75,312 @@ func filteredScenarios(r *http.Request) (string, []any) {
 
 func manifest(s Scenario, end int64, final bool) map[string]any {
 	return map[string]any{"scenario": s, "verifiedEnd": end, "archiveEnd": final, "market": "crypto-spot", "rule": "ohlc-1"}
+}
+
+func protoMessage(s Scenario, end int64, final bool) *wire.Manifest {
+	return &wire.Manifest{
+		Id: s.ID, Episode: s.Episode, Style: s.Style, Interval: s.Interval,
+		Volatility: s.Volatility, Regime: s.Regime, Origin: s.Origin,
+		Anchor: s.Anchor, End: s.End, PriceE8: s.Price, HistoryStart: s.History,
+		VerifiedEnd: end, ArchiveEnd: final, Market: "crypto-spot", Rule: "ohlc-1",
+	}
+}
+func protoOut(w http.ResponseWriter, r *http.Request, b []byte) {
+	tag := fmt.Sprintf("%q", digest(b))
+	w.Header().Set("ETag", tag)
+	w.Header().Set("Cache-Control", "private, no-cache")
+	if r.Header.Get("If-None-Match") == tag {
+		w.WriteHeader(304)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-protobuf")
+	w.Write(b)
+}
+func rangeParam(r *http.Request, key string, def, low, high int64) (int64, error) {
+	v, e := num(r, key, def)
+	if e != nil || v < low || v > high || v%60 != 0 {
+		return 0, errors.New("Invalid minute boundary")
+	}
+	return v, nil
+}
+func limitParam(r *http.Request, def int64) (int64, error) {
+	v, e := num(r, "limit", def)
+	if e != nil || v < 1 || v > 2048 {
+		return 0, errors.New("Limit must be 1–2048")
+	}
+	return v, nil
+}
+
+// coverage merges verified segment bounds into contiguous ranges inside the window.
+func (p *Platform) coverage(id string, steps []int64, from, to int64) ([]*wire.Range, error) {
+	type span struct{ a, b int64 }
+	var spans []span
+	for _, step := range steps {
+		ss, e := p.segments(id, step, from, to)
+		if e != nil {
+			return nil, e
+		}
+		for _, s := range ss {
+			spans = append(spans, span{max(s.start, from), min(s.end, to)})
+		}
+	}
+	sort.Slice(spans, func(i, j int) bool { return spans[i].a < spans[j].a })
+	var out []*wire.Range
+	for _, s := range spans {
+		if n := len(out); n > 0 && s.a <= out[n-1].End {
+			out[n-1].End = max(out[n-1].End, s.b)
+		} else {
+			out = append(out, &wire.Range{Start: s.a, End: s.b})
+		}
+	}
+	return out, nil
+}
+
+// historyRange plans pages from verified metadata before reading any candle objects.
+// A bucket crossing a gap cannot supply an OHLC bar.
+func (p *Platform) historyRange(ctx context.Context, s Scenario, d, from, to, limit int64) ([]Bar, int64, []*wire.Range, error) {
+	type run struct{ start, end, step int64 }
+	var runs []run
+	addMinutes := func(start, end int64) error {
+		if start >= end {
+			return nil
+		}
+		spans, err := p.coverage(s.Instrument, []int64{60}, start, end)
+		for _, span := range spans {
+			runs = append(runs, run{span.Start, span.End, 60})
+		}
+		return err
+	}
+	cursor := from
+	if d >= 900 {
+		// Only complete coarse candles may be used before the anchor.
+		start := (from + 899) / 900 * 900
+		end := min(to, s.Anchor) / 900 * 900
+		if start < end {
+			spans, err := p.coverage(s.Instrument, []int64{900}, start, end)
+			if err != nil {
+				return nil, 0, nil, err
+			}
+			for _, span := range spans {
+				if err := addMinutes(cursor, span.Start); err != nil {
+					return nil, 0, nil, err
+				}
+				runs = append(runs, run{span.Start, span.End, 900})
+				cursor = span.End
+			}
+		}
+	}
+	if err := addMinutes(cursor, to); err != nil {
+		return nil, 0, nil, err
+	}
+	var ranges []*wire.Range
+	for _, r := range runs {
+		if n := len(ranges); n > 0 && ranges[n-1].End == r.start {
+			ranges[n-1].End = r.end
+		} else {
+			ranges = append(ranges, &wire.Range{Start: r.start, End: r.end})
+		}
+	}
+	var bars []Bar
+	runIndex := 0
+	for _, span := range ranges {
+		start := bucket(span.Start, d)
+		if start < span.Start {
+			start += d
+		}
+		end := span.End
+		if end < to {
+			end = bucket(end, d)
+		}
+		if start >= end {
+			continue
+		}
+		remaining := limit - int64(len(bars))
+		if remaining == 0 {
+			return bars, start, ranges, nil
+		}
+		pageEnd := min(end, start+remaining*d)
+		for runIndex < len(runs) && runs[runIndex].start < pageEnd {
+			r := runs[runIndex]
+			lo, hi := max(start, r.start), min(pageEnd, r.end)
+			if lo < hi {
+				if err := p.rangeBars(ctx, s.Instrument, r.step, lo, hi, func(b Bar) { merge(&bars, b, d) }); err != nil {
+					return nil, 0, nil, err
+				}
+			}
+			if r.end > pageEnd {
+				break
+			}
+			runIndex++
+		}
+		if pageEnd < end {
+			return bars, pageEnd, ranges, nil
+		}
+	}
+	return bars, 0, ranges, nil
+}
+
+// minutesRange serves execution minutes from `from` forward, stopping at a gap
+// or the page bound. The returned cursor is the resume time, or zero when the
+// window is exhausted.
+func (p *Platform) minutesRange(ctx context.Context, s Scenario, from, to, n int64) ([]Bar, int64, error) {
+	ss, e := p.segments(s.Instrument, 60, from, to)
+	if e != nil {
+		return nil, 0, e
+	}
+	hardEnd := min(to, from+n*60)
+	var bars []Bar
+	cursor := from
+	for _, seg := range ss {
+		if seg.start > cursor || cursor >= hardEnd {
+			break
+		}
+		rows, e := p.object(ctx, seg.key, seg.hash)
+		if e != nil {
+			return nil, 0, e
+		}
+		hi := min(hardEnd, seg.end)
+		for t := cursor; t < hi; t += 60 {
+			bars = append(bars, rows[(t-seg.start)/60])
+		}
+		cursor = max(cursor, hi)
+	}
+	next := cursor
+	if next >= to {
+		next = 0
+	}
+	return bars, next, nil
+}
+
+func (p *Platform) legacyPage(w http.ResponseWriter, r *http.Request, s Scenario, end int64, final bool) {
+	cursor, e := num(r, "cursor", s.Anchor)
+	if e != nil || cursor < s.Anchor || cursor > end || cursor%60 != 0 {
+		problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+		return
+	}
+	limit, e := num(r, "limit", 256)
+	if e != nil || limit < 1 || limit > 2048 {
+		problem(w, 400, "range", errors.New("Limit must be 1–2048"))
+		return
+	}
+	var bars []Bar
+	var next int64
+	if r.PathValue("part") == "history" {
+		d := Intervals[r.URL.Query().Get("interval")]
+		before, err := num(r, "before", cursor)
+		if d == 0 || err != nil || before%60 != 0 || before > cursor || before < 0 {
+			problem(w, 400, "interval", errors.New("Invalid history parameters"))
+			return
+		}
+		bars, e = p.history(r.Context(), s, d, bucket(before-1, d)-(limit-1)*d, before, limit)
+		if len(bars) > 0 {
+			next = bars[0].T
+		}
+	} else {
+		if cursor == end {
+			code := "gap"
+			if final {
+				code = "archive_end"
+			}
+			problem(w, 409, code, errors.New("End of continuous verified minutes"))
+			return
+		}
+		next = min(end, cursor+limit*60)
+		e = p.rangeBars(r.Context(), s.Instrument, 60, cursor, next, func(b Bar) { bars = append(bars, b) })
+	}
+	if e != nil {
+		if errors.Is(e, errGap) {
+			problem(w, 409, "gap", errors.New("A gap interrupts verified chart coverage"))
+		} else {
+			slog.Error("read candles", "error", e)
+			problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+		}
+		return
+	}
+	b, e := wirePage(bars, next, nil)
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	protoOut(w, r, b)
+}
+
+func (p *Platform) session(w http.ResponseWriter, r *http.Request, s Scenario, end int64, final bool) {
+	d := Intervals[s.Interval]
+	if d == 0 {
+		d = 900
+	}
+	bars, nextHistory, ranges, e := p.historyRange(r.Context(), s, d, max(s.History, bucket(s.Anchor-1, d)-255*d), s.Anchor, 256)
+	if e != nil {
+		problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+		return
+	}
+	history, e := wirePage(bars, nextHistory, ranges)
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	var historyPage wire.CandlePage
+	if e = proto.Unmarshal(history, &historyPage); e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	minutes, next, e := p.minutesRange(r.Context(), s, s.Anchor, end, 1024)
+	if e != nil {
+		problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+		return
+	}
+	minutesRanges, e := p.coverage(s.Instrument, []int64{60}, s.Anchor, end)
+	if e != nil {
+		problem(w, 503, "catalog", e)
+		return
+	}
+	minutesPage, e := wirePage(minutes, next, minutesRanges)
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	var minutesWire wire.CandlePage
+	if e = proto.Unmarshal(minutesPage, &minutesWire); e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	b, e := proto.Marshal(&wire.Session{Manifest: protoMessage(s, end, final), History: &historyPage, Minutes: &minutesWire})
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	protoOut(w, r, b)
+}
+
+func (p *Platform) aftermath(w http.ResponseWriter, r *http.Request, s Scenario, end int64) {
+	cursor, e := rangeParam(r, "cursor", s.End, s.End, end)
+	if e != nil {
+		problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+		return
+	}
+	limit, e := limitParam(r, 1024)
+	if e != nil {
+		problem(w, 400, "range", e)
+		return
+	}
+	bars, next, e := p.minutesRange(r.Context(), s, cursor, end, limit)
+	if e != nil {
+		slog.Error("read candles", "error", e)
+		problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+		return
+	}
+	ranges, e := p.coverage(s.Instrument, []int64{60}, cursor, end)
+	if e != nil {
+		problem(w, 503, "catalog", e)
+		return
+	}
+	b, e := wirePage(bars, next, ranges)
+	if e != nil {
+		problem(w, 500, "encoding", e)
+		return
+	}
+	protoOut(w, r, b)
 }
 
 func (p *Platform) selectScenario(w http.ResponseWriter, r *http.Request) {
@@ -198,7 +505,8 @@ func (p *Platform) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/scenarios/{id}/{part}", func(w http.ResponseWriter, r *http.Request) {
 		part := r.PathValue("part")
-		if part == "history" || part == "minutes" {
+		switch part {
+		case "history", "minutes", "session", "aftermath":
 			select {
 			case chartSlots <- struct{}{}:
 				defer func() { <-chartSlots }()
@@ -208,9 +516,13 @@ func (p *Platform) Handler() http.Handler {
 				problem(w, 503, "chart_busy", errors.New("Chart service is busy."))
 				return
 			}
+		case "manifest", "source":
+		default:
+			http.NotFound(w, r)
+			return
 		}
 		query := selection
-		if r.PathValue("part") == "source" {
+		if part == "source" || part == "aftermath" {
 			query = strings.Replace(query, "s.state='ready'", "s.episode IS NOT NULL", 1)
 		}
 		s, e := scanScenario(p.DB.QueryRow(query+" AND s.id=?", r.PathValue("id")))
@@ -223,7 +535,7 @@ func (p *Platform) Handler() http.Handler {
 			problem(w, 503, "catalog", e)
 			return
 		}
-		switch r.PathValue("part") {
+		switch part {
 		case "manifest":
 			jsonOut(w, 200, manifest(s, end, final))
 			return
@@ -231,69 +543,77 @@ func (p *Platform) Handler() http.Handler {
 			parts := strings.Split(s.Instrument, "/")
 			jsonOut(w, 200, map[string]any{"symbol": parts[1], "anchor": s.Anchor, "origin": s.Origin})
 			return
-		case "history", "minutes":
-		default:
-			http.NotFound(w, r)
+		case "session":
+			p.session(w, r, s, end, final)
+			return
+		case "aftermath":
+			p.aftermath(w, r, s, end)
 			return
 		}
-		cursor, e := num(r, "cursor", s.Anchor)
-		if e != nil || cursor < s.Anchor || cursor > end || cursor%60 != 0 {
-			problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+		q := r.URL.Query()
+		if !q.Has("from") && !q.Has("to") && (q.Has("cursor") || q.Has("before")) {
+			p.legacyPage(w, r, s, end, final)
 			return
 		}
-		limit, e := num(r, "limit", 256)
-		if e != nil || limit < 1 || limit > 2048 {
-			problem(w, 400, "range", errors.New("Limit must be 1–2048"))
+		limit, e := limitParam(r, 256)
+		if e != nil {
+			problem(w, 400, "range", e)
 			return
 		}
 		var bars []Bar
 		var next int64
-		if r.PathValue("part") == "history" {
+		var ranges []*wire.Range
+		if part == "history" {
 			d := Intervals[r.URL.Query().Get("interval")]
-			before, err := num(r, "before", cursor)
-			if d == 0 || err != nil || before%60 != 0 || before > cursor || before < 0 {
-				problem(w, 400, "interval", errors.New("Invalid history parameters"))
+			if d == 0 {
+				problem(w, 400, "interval", errors.New("Invalid history interval"))
 				return
 			}
-			bars, e = p.history(r.Context(), s, d, cursor, before, int(limit))
-			if len(bars) > 0 {
-				next = bars[0].T
+			from, e := rangeParam(r, "from", s.History, 0, end)
+			if e != nil {
+				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+				return
+			}
+			from = max(from, s.History)
+			to, e := rangeParam(r, "to", end, s.History, end)
+			if e != nil || from >= to {
+				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+				return
+			}
+			bars, next, ranges, e = p.historyRange(r.Context(), s, d, from, to, limit)
+			if e != nil {
+				problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+				return
 			}
 		} else {
-			if cursor == end {
-				code := "gap"
-				if final {
-					code = "archive_end"
-				}
-				problem(w, 409, code, errors.New("End of continuous verified minutes"))
+			from, e := rangeParam(r, "from", s.Anchor, s.Anchor, end)
+			if e != nil {
+				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
 				return
 			}
-			next = min(end, cursor+limit*60)
-			e = p.rangeBars(r.Context(), s.Instrument, 60, cursor, next, func(b Bar) { bars = append(bars, b) })
-		}
-		if e != nil {
-			if errors.Is(e, errGap) {
-				problem(w, 409, "gap", errors.New("A gap interrupts verified chart coverage"))
-			} else {
+			to, e := rangeParam(r, "to", end, s.Anchor, end)
+			if e != nil || from >= to {
+				problem(w, 400, "cursor", errors.New("Invalid minute boundary"))
+				return
+			}
+			bars, next, e = p.minutesRange(r.Context(), s, from, to, limit)
+			if e != nil {
 				slog.Error("read candles", "error", e)
 				problem(w, 503, "storage_unavailable", errors.New("Candle storage is temporarily unavailable"))
+				return
 			}
-			return
+			ranges, e = p.coverage(s.Instrument, []int64{60}, from, to)
+			if e != nil {
+				problem(w, 503, "catalog", e)
+				return
+			}
 		}
-		b, e := wirePage(bars, next)
+		b, e := wirePage(bars, next, ranges)
 		if e != nil {
 			problem(w, 500, "encoding", e)
 			return
 		}
-		tag := fmt.Sprintf("%q", digest(b))
-		w.Header().Set("ETag", tag)
-		w.Header().Set("Cache-Control", "private, no-cache")
-		if r.Header.Get("If-None-Match") == tag {
-			w.WriteHeader(304)
-			return
-		}
-		w.Header().Set("Content-Type", "application/x-protobuf")
-		w.Write(b)
+		protoOut(w, r, b)
 	})
 	var seq atomic.Uint64
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

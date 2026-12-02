@@ -219,7 +219,8 @@ func (p *Platform) Verify(ctx context.Context, scenarios bool, r *Report) error 
 		rs.Close()
 		for _, s := range list {
 			if e = p.rangeBars(ctx, s.Instrument, 60, s.Anchor, s.End, func(Bar) {}); e == nil {
-				_, e = p.history(ctx, s, Intervals[s.Interval], s.Anchor, s.Anchor, 150)
+				d := Intervals[s.Interval]
+				_, e = p.history(ctx, s, d, s.Anchor-150*d, s.Anchor, 150)
 			}
 			if e != nil {
 				r.failure(e)

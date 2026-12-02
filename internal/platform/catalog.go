@@ -127,8 +127,7 @@ func merge(out *[]Bar, b Bar, d int64) {
 	last.Quote += b.Quote
 	last.Trades += b.Trades
 }
-func (p *Platform) history(ctx context.Context, s Scenario, d, cursor, before int64, n int) ([]Bar, error) {
-	end := min(cursor, before)
+func (p *Platform) history(ctx context.Context, s Scenario, d, from, to, n int64) ([]Bar, error) {
 	first := s.History
 	if d < 900 {
 		var start sql.NullInt64
@@ -138,23 +137,26 @@ func (p *Platform) history(ctx context.Context, s Scenario, d, cursor, before in
 		}
 		first = max(first, start.Int64)
 	}
-	start := max(first, bucket(end-1, d)-int64(n-1)*d)
+	start := max(first, bucket(from, d))
 	out := []Bar{}
-	if start >= end {
+	if start >= to {
 		return out, nil
 	}
 	add := func(b Bar) { merge(&out, b, d) }
-	coarseEnd := min(end, s.Anchor) / 900 * 900
+	coarseEnd := min(to, s.Anchor) / 900 * 900
 	if d >= 900 && coarseEnd > start {
 		if e := p.rangeBars(ctx, s.Instrument, 900, start, coarseEnd, add); e != nil {
 			return nil, e
 		}
 		start = coarseEnd
 	}
-	if end > start {
-		if e := p.rangeBars(ctx, s.Instrument, 60, start, end, add); e != nil {
+	if to > start {
+		if e := p.rangeBars(ctx, s.Instrument, 60, start, to, add); e != nil {
 			return nil, e
 		}
+	}
+	if int64(len(out)) > n {
+		out = out[:n]
 	}
 	return out, nil
 }
